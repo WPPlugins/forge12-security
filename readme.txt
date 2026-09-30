@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, hardening
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.7.14
+Stable tag: 3.7.15
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -254,6 +254,14 @@ information for the configuration actually running on your site.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.7.15 =
+Forge12 Security is now distributed through WordPress.org, and installations that received their updates from forge12.com switch over by themselves.
+
+* An installation that received updates from forge12.com replaces itself with the WordPress.org copy on the next visit to the dashboard. Settings, records and findings are kept, and automatic updates stay switched on if they were.
+* If a server does not allow the switch, for example because plugins cannot be installed from the dashboard, a notice explains how to do it by hand and offers to try again.
+* Deleting one of two installed copies of the plugin no longer removes the settings and records the other copy still uses.
+* The WordPress.org package includes the German translation.
+
 = 3.7.14 =
 Settings that went back to their old value after saving now stay, and a finding is emailed once instead of on every check.
 
@@ -291,13 +299,10 @@ The block page prints its stylesheet through WordPress.
 
 * The page a blocked visitor sees no longer writes its own style tag. Its stylesheet is a registered WordPress style with the CSS attached inline, so it goes out the way every other stylesheet does, and filters on stylesheet output apply to it. The page looks the same.
 
-= 3.7.10 =
-Alerts are collected for every channel that is set up, not only for email.
-
-* With the email address field empty, no alert was collected at all, so other channels such as the Slack and Telegram alerts of Forge12 Security Pro never received anything. Alerts are now collected as soon as any channel is set up.
-* An empty address field still sends no email. There is no fallback to the site's admin address.
-
 == Upgrade Notice ==
+
+= 3.7.15 =
+Switches installations that received updates from forge12.com over to WordPress.org. All settings and records are kept.
 
 = 3.7.14 =
 Scan steps that could not be switched off can be now, saving on one screen no longer undoes changes made on another, and findings are emailed once instead of on every check.

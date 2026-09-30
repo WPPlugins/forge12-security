@@ -58,7 +58,48 @@ class ControllerLicense extends BaseController
             $this->extensions['updater'] = new Extension_License_Updater($this);
         }
 
+        // Same arrangement: only the package from our own channel moves an
+        // installation over to the plugin directory.
+        $migrator = __DIR__ . '/Extension_License_Migrator.php';
+        if (file_exists($migrator)) {
+            require_once $migrator;
+            $this->extensions['migrator'] = new Extension_License_Migrator($this);
+        }
+
+        add_action('admin_notices', [$this, 'render_migrated_notice']);
+        add_action('network_admin_notices', [$this, 'render_migrated_notice']);
+
         do_action('forge12_security/license/init', $this);
+    }
+
+    /**
+     * Say once that this copy took over from the one from our own channel.
+     *
+     * The copy that did the move is gone by the time anyone reads this, so the
+     * one that replaced it says it — which is why this is here and not in the
+     * migrator, which the directory's package does not contain.
+     *
+     * @return void
+     * @since  3.7.15
+     */
+    public function render_migrated_notice(): void
+    {
+        if (!current_user_can('activate_plugins') || !get_site_option('f12sec_migration_done')) {
+            return;
+        }
+
+        // Only the copy that took over; the old one, still running for the
+        // rest of the request that moved it, stays quiet.
+        if ('forge12-security' !== dirname(F12_SECURITY_BASENAME)) {
+            return;
+        }
+
+        delete_site_option('f12sec_migration_done');
+
+        printf(
+            '<div class="notice notice-success is-dismissible"><p>%s</p></div>',
+            esc_html__('Forge12 Security now receives its updates from WordPress.org. Your settings and records were kept.', 'forge12-security')
+        );
     }
 
     /**

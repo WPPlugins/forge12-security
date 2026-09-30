@@ -13,6 +13,24 @@ if (!defined('WP_UNINSTALL_PLUGIN')) {
     exit;
 }
 
+// This plugin has been installed under two folder names: f12-security from our
+// own update channel, forge12-security from the plugin directory. Both copies
+// use the same tables, options and schedules. When the copy being deleted is
+// not the only one, whatever follows would take the data of the copy that is
+// still installed with it, so only this copy's files go — WordPress removes
+// those after this script — and everything else stays.
+$f12sec_self = realpath(__DIR__);
+foreach (['f12-security', 'forge12-security'] as $f12sec_folder) {
+    $f12sec_other = dirname(__DIR__) . '/' . $f12sec_folder;
+    if (realpath($f12sec_other) === $f12sec_self || !is_file($f12sec_other . '/forge12-security.php')) {
+        continue;
+    }
+    $f12sec_head = (string) file_get_contents($f12sec_other . '/forge12-security.php', false, null, 0, 4096);
+    if (str_contains($f12sec_head, 'F12_SECURITY_VERSION')) {
+        return;
+    }
+}
+
 require_once __DIR__ . '/core/PathMap.php';
 require_once __DIR__ . '/core/PrependCleanup.php';
 
@@ -251,3 +269,7 @@ foreach (['f12-security-quarantine', 'f12-security-backups'] as $f12sec_legacy) 
     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- uninstall runs before WP_Filesystem is set up here.
     @rmdir($f12sec_legacy_dir);
 }
+
+// The move from our own update channel keeps its state network-wide.
+delete_site_option('f12sec_migration_state');
+delete_site_option('f12sec_migration_done');

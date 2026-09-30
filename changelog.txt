@@ -6,6 +6,14 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.7.15 =
+Forge12 Security is now distributed through WordPress.org, and installations that received their updates from forge12.com switch over by themselves.
+
+* An installation that received updates from forge12.com replaces itself with the WordPress.org copy on the next visit to the dashboard. Settings, records and findings are kept, and automatic updates stay switched on if they were.
+* If a server does not allow the switch, for example because plugins cannot be installed from the dashboard, a notice explains how to do it by hand and offers to try again.
+* Deleting one of two installed copies of the plugin no longer removes the settings and records the other copy still uses.
+* The WordPress.org package includes the German translation.
+
 = 3.7.14 =
 Settings that went back to their old value after saving now stay, and a finding is emailed once instead of on every check.
 
