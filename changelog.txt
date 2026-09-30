@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.7.16 =
+A server set to write files over FTP without the FTP extension no longer takes the site down.
+
+* Where WordPress was configured to write files over FTP but PHP has no FTP support, every request ended with a fatal error as soon as the plugin wrote a protection file. The plugin now recognises a file system that could not be set up and leaves the write out.
+
 = 3.7.15 =
 Forge12 Security is now distributed through WordPress.org, and installations that received their updates from forge12.com switch over by themselves.
 

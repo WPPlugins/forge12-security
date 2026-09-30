@@ -1,21 +1,37 @@
-=== Forge12 Security ===
+=== Forge12 Security – Firewall, Malware Scanner, 2FA & Login Security ===
 Contributors: forge12
-Tags: security, firewall, malware scanner, 2fa, hardening
+Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.7.15
+Stable tag: 3.7.16
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-Security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting and tools that support data protection.
+Firewall, malware scanner, 2FA and login protection that keeps your visitors' data on your own server. No CDN, no tracking, made in Germany.
 
 == Description ==
 
-**Forge12 Security** is an all-in-one WordPress security plugin built by [Forge12 Interactive GmbH](https://www.forge12.com). Every module can be switched on and off on its own, so a site runs only the parts it needs.
+**Forge12 Security** is an all-in-one WordPress security plugin built by Forge12 Interactive GmbH in Germany. Firewall, malware and file scanner, login protection with two-factor authentication, hardening and AI crawler control — every module can be switched on and off on its own, so a site runs only the parts it needs.
+
+It is built for sites that have to answer for their visitors' data: IP addresses are stored as hashes, the admin loads no fonts, scripts or images from anybody else, and nothing contacts a third party unless you switch the feature on.
 
 Every feature described below is included and fully functional. Nothing here is
 limited by a licence key, a trial period or a usage quota.
+
+= Forge12 Security Pro =
+
+For agencies and business sites, [Forge12 Security Pro](https://www.forge12.com/en/shop/f12-security) adds what the plugin directory does not allow a free plugin to do, and what saves time when you look after many sites:
+
+* **Repair with one click** — put the original back over a modified WordPress, plugin or theme file, one at a time or all at once, and restore files from quarantine
+* **Firewall before WordPress** — requests are checked before WordPress and every other plugin load
+* **Same-day signatures** — malware signatures and firewall rules the day they are published; the free plugin receives the same rule set 30 days later
+* **Country blocking and IP ranges** — allow or block by country, and by IPv4/IPv6 range
+* **Tamper-proof audit trail, Slack and Telegram alerts, daily digest**
+* **Remote monitoring, WP-CLI and multisite network management** for looking after many sites
+* **Database snapshots with restore, Google Safe Browsing**, and automatic repair and quarantine instead of a report
+
+Pro is an add-on: it needs this plugin installed and active, and keeps all of its settings. [Compare Free and Pro](https://www.forge12.com/en/shop/f12-security).
 
 = What it does =
 
@@ -62,6 +78,14 @@ limited by a licence key, a trial period or a usage quota.
 5. **Enable 2FA** - Activate two-factor authentication for admin accounts
 
 == Frequently Asked Questions ==
+
+= What is the difference between Forge12 Security and Forge12 Security Pro? =
+
+Everything described on this page is free and stays free, without a trial period or a limit. [Forge12 Security Pro](https://www.forge12.com/en/shop/f12-security) is an add-on for sites that want problems fixed rather than reported: one-click repair of modified files and restore from quarantine, a firewall stage that runs before WordPress, same-day malware signatures and firewall rules, country blocking, a tamper-proof audit trail, Slack and Telegram alerts, and remote monitoring for many sites.
+
+= Do I need this plugin to use Forge12 Security Pro? =
+
+Yes. Pro extends this plugin and needs it installed and active. Removing Pro leaves this plugin and all of its settings as they were.
 
 = Does this plugin work with caching plugins? =
 
@@ -117,7 +141,7 @@ Learning Mode records normal request patterns (URLs, methods, parameter names) o
 
 = Why can this plugin not repair files or run the firewall before WordPress? =
 
-Both write into places the WordPress plugin directory does not allow this plugin to write to: code into files, and files into the WordPress, plugin and theme folders or the site's root folder. Those features are part of Forge12 Security Pro, which is not distributed through the directory. This plugin still finds, explains and compares every modified file, and quarantines or deletes suspicious ones.
+Both write into places the WordPress plugin directory does not allow this plugin to write to: code into files, and files into the WordPress, plugin and theme folders or the site's root folder. Those features are part of [Forge12 Security Pro](https://www.forge12.com/en/shop/f12-security), which is not distributed through the directory. This plugin still finds, explains and compares every modified file, and quarantines or deletes suspicious ones.
 
 = Can I export my settings to another site? =
 
@@ -126,115 +150,64 @@ Yes. Go to Settings > Import / Export. You can export all settings as a JSON fil
 == External Services ==
 
 Everything this plugin does happens on your own server, with the exceptions
-listed here. None of them runs unless the feature that needs it is switched on,
-and the only one that is on out of the box talks to WordPress.org.
+below. None of them runs unless the feature that needs it is switched on; the
+only one that is on out of the box talks to WordPress.org. The plugin's Data
+Protection screen (Security, Privacy) shows which of them are active on your
+site.
+
+**WordPress.org** — on by default
+
+File integrity, malware and update checks compare your files with the official
+checksums. Sent while a scan runs: plugin and theme slugs, version numbers and
+file hashes. No personal data.
+Terms: https://wordpress.org/about/license/
+Privacy policy: https://wordpress.org/about/privacy/
 
 **WPVulnerability** — off by default
 
 Looks up whether an installed plugin or theme has a published vulnerability.
-The setup wizard asks before this is ever used; you can also switch it under
-Security, Settings, Scanner ("Vulnerability Scan" and "Daily Vulnerability
-Check"). While enabled it sends the slug and version number of each installed
-plugin and theme to the API at www.wpvulnerability.net, once a day and during a
-full scan. No address, no site content, nothing about your visitors.
-Service: https://www.wpvulnerability.com/
-Terms and licence: https://www.wpvulnerability.com/license/
-Privacy policy: https://www.wpvulnerability.com/privacy/
-
-**WordPress.org** — on by default
-
-The file integrity, malware and update-guard scans compare your files against
-the official checksums. Sends plugin and theme slugs, version numbers and file
-hashes to api.wordpress.org, downloads.wordpress.org and core.svn.wordpress.org
-while a scan runs. No personal data.
-Service: https://wordpress.org/
-Terms and licence: https://wordpress.org/about/license/
-Privacy policy: https://wordpress.org/about/privacy/
-
-**Crawler operator IP ranges** — off by default
-
-The address lists ship with the plugin, and nothing is fetched unless you switch
-this on under Security, Firewall, Bot Verification ("Refresh the published
-address lists daily"). While it is off, this feature makes no outbound request
-at all.
-
-Switched on, the published IP range list of each crawler operator is fetched
-once a day and cached, so that a real Googlebot can be told from something
-calling itself Googlebot. The request carries this plugin's user agent, which
-contains your site address. Nothing else is sent, and nothing about your
+The setup wizard asks first. Sent once a day and during a full scan: the slug
+and version of each installed plugin and theme. Nothing about your site or your
 visitors.
-
-The lists are fetched from the operators themselves, at the addresses they
-publish for this purpose: developers.google.com (Google), www.bing.com
-(Microsoft), openai.com (OpenAI), claude.com (Anthropic), www.perplexity.ai
-(Perplexity), duckduckgo.com (DuckDuckGo), search.developer.apple.com (Apple),
-www.cloudflare.com (Cloudflare), uptimerobot.com (UptimeRobot) and jetpack.com
-(Automattic). Security, Firewall, Bot Verification shows which address was used
-for each and when. Each operator's terms and privacy policy apply at their own
-site; these are static range files, published by them for exactly this use.
+Terms: https://www.wpvulnerability.com/license/
+Privacy policy: https://www.wpvulnerability.com/privacy/
 
 **Have I Been Pwned (Pwned Passwords)** — off by default
 
-Checks whether a chosen password appears in a known breach. Enabled under
-Security, Hardening, "Breached password check". Requests go to
-api.pwnedpasswords.com and use the k-anonymity model: only the first five
-characters of the password's SHA-1 hash are sent, never the password and never
-a username.
-Service: https://haveibeenpwned.com/Passwords
+Checks whether a new password appears in a known breach. Only the first five
+characters of the password's SHA-1 hash are sent (k-anonymity), never the
+password and never a username.
 Terms: https://haveibeenpwned.com/API/v3
 Privacy policy: https://haveibeenpwned.com/Privacy
 
-**Telegram** — off by default, needs a bot token
-
-An alternative to e-mail for security alerts. Enabled under Security, Settings,
-Notifications once you enter a bot token and a chat ID; nothing is sent before
-that. While enabled, the text of each alert is sent to api.telegram.org, and
-that text can name the address an attack came from. No other data is
-transmitted, and Telegram is never contacted for anything else.
-Service: https://core.telegram.org/bots/api
-Terms: https://telegram.org/tos
-Privacy policy: https://telegram.org/privacy
-
 **SilentShield** — off by default, needs an API key
 
-Tells a person filling in the login, registration or password reset form from a
-script doing it. Enabled under Security, Hardening once you enter a key. This is
-the only feature that loads a script into a visitor's browser: the client is
-served from api-eu.silentshield.io, and the visitor's IP address reaches that
-service. Submitted tokens are verified from your server. It is used on those
-three forms only, never on the pages your visitors read. SilentShield is
-operated by Forge12 Interactive GmbH from Germany.
-Service: https://silentshield.io/
+A behaviour check on the login, registration and password reset forms, and the
+only feature that loads a script into a visitor's browser — on those three forms
+only. The visitor's IP address reaches the service. Operated by Forge12
+Interactive GmbH from Germany.
 Terms: https://silentshield.io/terms/
 Privacy policy: https://silentshield.io/privacy/
 
 **Forge12 signature service** — off by default
 
-Malware and firewall signatures age. Switched on, this fetches the current
-signed rule set from api.forge12.com twice a day and applies it after checking
-its signature; a set that fails the check is refused and the previous one stays
-in place. The setup wizard asks before this is ever used; you can also switch it
-under Security, Settings, Scanner. While it is off, the plugin keeps using the
-rules it was shipped with and contacts nothing.
-
-What is sent: the version of this plugin and the sequence number of the rule set
-already held, so the server can answer "nothing new". No site address, no file
-contents, nothing about your visitors.
-
-Which rule set you are served is decided by the service. Without a licence key
-it answers with the set published 30 days ago; a Forge12 Security Pro key is
-sent as a request header and is answered with the current one. Everything the
-plugin does with the answer — fetching, verifying, applying — is identical in
-both cases.
-
-If you enter a licence key, that key and this site's domain are additionally
-sent to the same host to validate it. Without a key that never happens.
-Service: https://www.forge12.com/
+Fetches the current signed malware and firewall rule set twice a day and applies
+it only after its signature checks out. The setup wizard asks first. Sent: the
+plugin version and the number of the rule set already held. If you enter a
+licence key, the key and this site's domain are sent to validate it. Operated by
+Forge12 Interactive GmbH from Germany.
 Terms: https://www.forge12.com/agb/
 Privacy policy: https://www.forge12.com/datenschutz/
 
-The plugin's own Data Protection screen (Security, Privacy) lists the same
-information for the configuration actually running on your site.
+**Crawler operators' published address lists** — off by default
+
+Switched on, the list each crawler operator publishes of its own addresses is
+fetched once a day, so that a real crawler can be told from an impostor. The
+lists come from the operators themselves: Google, Microsoft Bing, OpenAI,
+Anthropic, Perplexity, DuckDuckGo, Apple, Cloudflare, UptimeRobot and Jetpack.
+The request carries the plugin's user agent, which names your site; nothing
+else is sent. While it is off, the lists shipped with the plugin are used and
+nothing is fetched. Each operator's own terms and privacy policy apply.
 
 == Screenshots ==
 
@@ -253,6 +226,11 @@ information for the configuration actually running on your site.
 
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
+
+= 3.7.16 =
+A server set to write files over FTP without the FTP extension no longer takes the site down.
+
+* Where WordPress was configured to write files over FTP but PHP has no FTP support, every request ended with a fatal error as soon as the plugin wrote a protection file. The plugin now recognises a file system that could not be set up and leaves the write out.
 
 = 3.7.15 =
 Forge12 Security is now distributed through WordPress.org, and installations that received their updates from forge12.com switch over by themselves.
@@ -287,19 +265,10 @@ An expired license from before 26 September 2026 keeps its Pro features, and an 
 * A license is valid until the end of its last day, German time, as the license server counts it. Dates are judged by the license server's clock, so a wrong clock on the web server neither ends a license early nor keeps it running.
 * The license page says which of these applies.
 
-= 3.7.12 =
-Each firewall rule counts once, and images are no longer refused as SQL injection.
-
-* Firewall rules that arrived through the rule feed ran next to the built-in rule of the same name, so every match counted twice. Rules meant as a hint, which should only block together with a second one, blocked on their own. Each rule now counts once, the copies are removed on update, and a rule you switched off stays off.
-* The rule "SQLi: Inline comment evasion" read the Accept header that browsers send with every image, video and audio request as an SQL comment. Media served through WordPress, and requests for missing images, were refused with 403. The rule no longer matches it.
-* A rule set built before a correction no longer brings back the pattern that was corrected.
-
-= 3.7.11 =
-The block page prints its stylesheet through WordPress.
-
-* The page a blocked visitor sees no longer writes its own style tag. Its stylesheet is a registered WordPress style with the CSS attached inline, so it goes out the way every other stylesheet does, and filters on stylesheet output apply to it. The page looks the same.
-
 == Upgrade Notice ==
+
+= 3.7.16 =
+Fixes a fatal error on servers configured to write files over FTP without the FTP extension.
 
 = 3.7.15 =
 Switches installations that received updates from forge12.com over to WordPress.org. All settings and records are kept.
@@ -457,7 +426,7 @@ A blocked search engine used to be answered 403, which removes your pages from G
 * Strong password enforcement with configurable rules
 * SilentShield bot protection for login, registration and password reset forms
 
-**Multi-Channel Notifications**
+**Email Notifications**
 
 * Alerts for critical and high severity events
 * Findings collected and sent as one message, grouped and counted, instead of one email per finding
@@ -467,7 +436,8 @@ A blocked search engine used to be answered 403, which removes your pages from G
 * Optional notifications for IP blocks
 * Scan summary emails when changes are detected
 * Configurable notification email address
-* Test buttons for all notification channels
+* A test button to check delivery
+* Slack and Telegram alerts and a daily digest are part of Forge12 Security Pro
 
 **Live Traffic**
 
@@ -484,7 +454,7 @@ A blocked search engine used to be answered 403, which removes your pages from G
 * Block IPs directly from log entries
 * Configurable log retention (default: 90 days)
 
-**GDPR Compliance**
+**Data Protection**
 
 * IP anonymization via HMAC-SHA256 (no plain IPs stored)
 * Optional AES-256-CBC encrypted IP storage

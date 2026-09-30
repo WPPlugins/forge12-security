@@ -29,17 +29,35 @@ trait FilesystemHelper
     {
         global $wp_filesystem;
 
+        // WP_Filesystem() assigns the global before it knows whether the
+        // method works, and leaves it there when it does not: an FTP method on
+        // a server without the FTP extension, or without credentials. Writing
+        // through such an object ends the request with a fatal error, on every
+        // request, since this runs at startup. An object that carries errors
+        // is no filesystem.
         if ($wp_filesystem instanceof \WP_Filesystem_Base) {
-            return $wp_filesystem;
+            return self::usable($wp_filesystem) ? $wp_filesystem : null;
         }
 
         require_once ABSPATH . 'wp-admin/includes/file.php';
 
-        if (WP_Filesystem()) {
+        if (WP_Filesystem() && self::usable($wp_filesystem)) {
             return $wp_filesystem;
         }
 
         return null;
+    }
+
+    /**
+     * Whether a filesystem object came up without errors.
+     *
+     * @param \WP_Filesystem_Base $fs The filesystem object.
+     * @return bool
+     * @since  3.7.16
+     */
+    private static function usable(\WP_Filesystem_Base $fs): bool
+    {
+        return !($fs->errors instanceof \WP_Error && $fs->errors->has_errors());
     }
 
     /**
