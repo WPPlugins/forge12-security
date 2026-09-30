@@ -1,0 +1,126 @@
+[
+    {
+        "name": "Backdoor - administrator account created in code",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "Creates a user, gives it the administrator role and marks it with its own meta key. Installers do the first two; only something that wants to find its account again later does the third.",
+        "all_of": [
+            "/\\b(?:wp_create_user|wp_insert_user)\\s*\\(/i",
+            "/->\\s*set_role\\s*\\(\\s*['\"]administrator['\"]|['\"]role['\"]\\s*=>\\s*['\"]administrator['\"]/i",
+            "/\\b(?:update_user_meta|add_user_meta)\\s*\\(/i"
+        ],
+        "skip_paths": [
+            "#^wp-admin/includes/upgrade\\.php$#"
+        ],
+        "requires": {
+            "check": "all_of_within",
+            "window": 2000
+        }
+    },
+    {
+        "name": "Evasion - account hidden from the user list",
+        "category": "Evasion",
+        "severity": "critical",
+        "why": "Rewrites the SQL behind the users screen to exclude rows selected by user meta. Plugins do filter this query, but they filter on their own tables, not on usermeta.",
+        "all_of": [
+            "/add_(?:action|filter)\\s*\\(\\s*['\"]pre_user_query['\"]/i",
+            "/query_where\\s*\\.=/i",
+            "/NOT\\s+(?:IN|EXISTS)\\s*\\(\\s*SELECT[\\s\\S]{0,300}?usermeta/i"
+        ]
+    },
+    {
+        "name": "Evasion - account hidden from the REST API",
+        "category": "Evasion",
+        "severity": "critical",
+        "why": "Adds a NOT EXISTS meta condition to every REST user query, so an account that is invisible on the users screen stays invisible to anything reading the API.",
+        "all_of": [
+            "/add_filter\\s*\\(\\s*['\"]rest_user_query['\"]/i",
+            "/NOT\\s+EXISTS/i"
+        ]
+    },
+    {
+        "name": "Injection - script withheld from administrators",
+        "category": "Evasion",
+        "severity": "critical",
+        "why": "Writes a large inline script into every page and returns early when an administrator is looking. Showing extra output to admins is ordinary; hiding output from them is not.",
+        "all_of": [
+            "/add_action\\s*\\(\\s*['\"]wp_(?:head|footer)['\"]/i",
+            "/current_user_can\\s*\\(\\s*['\"]manage_options['\"]\\s*\\)\\s*\\)\\s*\\{?\\s*(?:\\r?\\n\\s*)?return\\s*;/i",
+            "/<script/i"
+        ],
+        "requires": {
+            "check": "inline_script_line",
+            "min": 5000
+        }
+    },
+    {
+        "name": "Obfuscation - credentials hidden in hex escapes",
+        "category": "Obfuscation",
+        "severity": "critical",
+        "why": "A constant whose value is written as hex escapes and decodes to readable text. Nothing legitimate spells out a string it is willing to print.",
+        "all_of": [
+            "/\\bdefine\\s*\\(\\s*['\"][^'\"]+['\"]\\s*,\\s*\"(?:\\\\x[0-9a-fA-F]{2}){4,}/"
+        ],
+        "requires": {
+            "check": "hex_define_printable"
+        }
+    },
+    {
+        "name": "Evasion - account looked up, marked and filtered out",
+        "category": "Evasion",
+        "severity": "high",
+        "why": "The cloak pattern as a whole: find the account, mark it with user meta, and filter it out of the queries that would list it. Catches variants that drop any single one of the rules above.",
+        "all_of": [
+            "/get_users\\s*\\(|get_user_by\\s*\\(/i",
+            "/(?:pre_user_query|rest_user_query|users_list_table_query_args)/i",
+            "/\\b(?:update_user_meta|add_user_meta)\\s*\\(/i"
+        ]
+    },
+    {
+        "name": "Backdoor - execution function called under an encoded name",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "The name of a function that runs or unpacks code is written encoded — base64 or hex escapes — and then called through a variable. Encoding the name changes nothing about what the code does; it only stops the name being read. Nothing legitimate needs to spell 'eval' in base64.",
+        "all_of": [
+            "/\\$\\{?[A-Za-z_]\\w*\\}?\\s*\\(|\\bcall_user_func(?:_array)?\\s*\\(/",
+            "/\\b(?:base64_decode|hex2bin|str_rot13|gzinflate|gzuncompress|gzdecode|convert_uudecode)\\s*\\(|\\\\x[0-9a-fA-F]{2}/i"
+        ],
+        "requires": {
+            "check": "encoded_execution_name"
+        }
+    },
+    {
+        "name": "Backdoor - code loaded from a concealed path",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "An include whose target is a hidden file or a scratch directory such as /tmp, with its errors suppressed so a missing payload leaves nothing in the log. Plugins include files from their own directory, and they want to know when that fails.",
+        "all_of": [
+            "/@\\s*(?:include|require)(?:_once)?\\b/i"
+        ],
+        "requires": {
+            "check": "concealed_include_target"
+        }
+    },
+    {
+        "name": "Obfuscation - obfuscator.io identifier scheme",
+        "category": "Obfuscation",
+        "severity": "high",
+        "why": "Machine-generated _0x identifiers in bulk. Minifiers produce short names, not hex-suffixed ones, and this quantity does not occur by hand.",
+        "min_matches": {
+            "pattern": "/_0x[0-9a-f]{4,6}/",
+            "count": 50
+        }
+    },
+    {
+        "name": "Obfuscation - a hidden string that decodes to code",
+        "category": "Obfuscation",
+        "severity": "high",
+        "why": "A string written as hex escapes or as a chain of chr() calls decodes to readable text that names a function which runs or unpacks code, or reaches into the request. Encoding is how that name is kept out of sight of anyone reading the file; it changes nothing about what the code does. Data written the same way - crypto vectors, PDF delimiters, character tables - decodes to bytes that spell nothing, which is what separates the two.",
+        "all_of": [
+            "/(?:\\\\x[0-9a-fA-F]{2}){8,}|(?:chr\\s*\\(\\s*\\d{1,3}\\s*\\)\\s*\\.\\s*){3,}chr\\s*\\(/i"
+        ],
+        "requires": {
+            "check": "hidden_string_decodes_to_code"
+        }
+    }
+]

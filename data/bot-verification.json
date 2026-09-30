@@ -1,0 +1,279 @@
+{
+    "schema_version": 1,
+    "updated": "2026-08-21",
+    "max_range_age_days": 45,
+    "_comment": [
+        "Wie ein Bot beweist, dass er der ist, der er zu sein behauptet.",
+        "Ein Bot ohne Methode ist nicht verifizierbar und wird deshalb nie gesperrt.",
+        "on_mismatch sagt, was eine widerlegte Pruefung bedeutet: 'forged' nur dort,",
+        "wo der Anbieter die Methode selbst dokumentiert und garantiert.",
+        "Bei 'unverifiable' wird der Fehlschlag protokolliert, aber nicht bestraft."
+    ],
+    "bots": [
+        {
+            "pattern": "Googlebot",
+            "name": "Googlebot",
+            "vendor": "Google",
+            "methods": [
+                { "type": "ip_ranges", "feed": "google-crawlers", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".googlebot.com", ".google.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot"
+        },
+        {
+            "pattern": "Google-InspectionTool",
+            "name": "Google-InspectionTool",
+            "vendor": "Google",
+            "methods": [
+                { "type": "ip_ranges", "feed": "google-crawlers", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".googlebot.com", ".google.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/google-common-crawlers"
+        },
+        {
+            "pattern": "AdsBot-Google",
+            "name": "AdsBot",
+            "vendor": "Google",
+            "methods": [
+                { "type": "ip_ranges", "feed": "google-special", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".googlebot.com", ".google.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/google-special-crawlers"
+        },
+        {
+            "pattern": "Google-Extended",
+            "name": "Google-Extended",
+            "vendor": "Google",
+            "methods": [],
+            "note": "Kein Crawler, sondern nur ein robots.txt-Token fuer Gemini-Training. Nichts zu verifizieren.",
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/overview-google-crawlers"
+        },
+        {
+            "pattern": "Bingbot",
+            "name": "Bingbot",
+            "vendor": "Microsoft",
+            "methods": [
+                { "type": "ip_ranges", "feed": "bing", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".search.msn.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://www.bing.com/webmasters/help/how-to-verify-bingbot-3905dc26"
+        },
+        {
+            "pattern": "DuckDuckBot",
+            "name": "DuckDuckBot",
+            "vendor": "DuckDuckGo",
+            "methods": [
+                { "type": "ip_ranges", "feed": "duckduckgo", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".duckduckgo.com"], "on_mismatch": "unverifiable" }
+            ],
+            "docs": "https://duckduckgo.com/duckduckgo-help-pages/results/duckduckbot/"
+        },
+        {
+            "pattern": "Applebot",
+            "name": "Applebot",
+            "vendor": "Apple",
+            "methods": [
+                { "type": "ip_ranges", "feed": "apple", "on_mismatch": "forged" },
+                { "type": "rdns", "suffixes": [".applebot.apple.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://support.apple.com/en-us/119829"
+        },
+        {
+            "pattern": "YandexBot",
+            "name": "YandexBot",
+            "vendor": "Yandex",
+            "methods": [
+                { "type": "rdns", "suffixes": [".yandex.ru", ".yandex.net", ".yandex.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://yandex.com/support/webmaster/robot-workings/check-yandex-robots.html"
+        },
+        {
+            "pattern": "Baiduspider",
+            "name": "Baiduspider",
+            "vendor": "Baidu",
+            "methods": [
+                { "type": "rdns", "suffixes": [".crawl.baidu.com", ".crawl.baidu.jp"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://help.baidu.com/question?prod_id=99&class=0&id=3001"
+        },
+        {
+            "pattern": "facebookexternalhit",
+            "name": "Facebook",
+            "vendor": "Meta",
+            "methods": [
+                { "type": "rdns", "suffixes": [".facebook.com", ".fbsv.net"], "on_mismatch": "unverifiable" }
+            ],
+            "docs": "https://developers.facebook.com/docs/sharing/webmasters/web-crawler/"
+        },
+        {
+            "pattern": "meta-externalagent",
+            "name": "Meta External Agent",
+            "vendor": "Meta",
+            "methods": [
+                { "type": "rdns", "suffixes": [".facebook.com", ".fbsv.net"], "on_mismatch": "unverifiable" }
+            ],
+            "docs": "https://developers.facebook.com/docs/sharing/webmasters/web-crawler/"
+        },
+        {
+            "pattern": "Amazonbot",
+            "name": "Amazonbot",
+            "vendor": "Amazon",
+            "methods": [
+                { "type": "rdns", "suffixes": [".crawl.amazon.com"], "on_mismatch": "forged" }
+            ],
+            "docs": "https://developer.amazon.com/amazonbot"
+        },
+        {
+            "pattern": "ClaudeBot",
+            "name": "ClaudeBot",
+            "vendor": "Anthropic",
+            "methods": [
+                { "type": "ip_ranges", "feed": "anthropic", "on_mismatch": "forged" }
+            ],
+            "note": "Reverse DNS zeigt hier auf bc.googleusercontent.com oder ins Leere. Nur die Prefix-Liste beweist etwas.",
+            "docs": "https://support.claude.com/en/articles/8896518"
+        },
+        {
+            "pattern": "Claude-User",
+            "name": "Claude-User",
+            "vendor": "Anthropic",
+            "methods": [
+                { "type": "ip_ranges", "feed": "anthropic", "on_mismatch": "forged" }
+            ],
+            "docs": "https://support.claude.com/en/articles/8896518"
+        },
+        {
+            "pattern": "Claude-SearchBot",
+            "name": "Claude-SearchBot",
+            "vendor": "Anthropic",
+            "methods": [
+                { "type": "ip_ranges", "feed": "anthropic", "on_mismatch": "forged" }
+            ],
+            "docs": "https://support.claude.com/en/articles/8896518"
+        },
+        {
+            "pattern": "anthropic-ai",
+            "name": "anthropic-ai (Altlast)",
+            "vendor": "Anthropic",
+            "methods": [],
+            "note": "Alter, nicht mehr benutzter User-Agent. Wer ihn heute schickt, ist nicht zwingend Anthropic — aber beweisbar ist das Gegenteil auch nicht.",
+            "docs": "https://support.claude.com/en/articles/8896518"
+        },
+        {
+            "pattern": "GPTBot",
+            "name": "GPTBot",
+            "vendor": "OpenAI",
+            "methods": [
+                { "type": "ip_ranges", "feed": "openai-gptbot", "on_mismatch": "forged" }
+            ],
+            "note": "OpenAI crawlt aus Azure-Adressen ohne PTR. Reverse DNS kann hier nichts bestaetigen.",
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "pattern": "OAI-SearchBot",
+            "name": "OAI-SearchBot",
+            "vendor": "OpenAI",
+            "methods": [
+                { "type": "ip_ranges", "feed": "openai-searchbot", "on_mismatch": "forged" }
+            ],
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "pattern": "ChatGPT-User",
+            "name": "ChatGPT-User",
+            "vendor": "OpenAI",
+            "methods": [
+                { "type": "ip_ranges", "feed": "openai-chatgpt-user", "on_mismatch": "forged" }
+            ],
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "pattern": "PerplexityBot",
+            "name": "PerplexityBot",
+            "vendor": "Perplexity",
+            "methods": [
+                { "type": "ip_ranges", "feed": "perplexity-bot", "on_mismatch": "forged" }
+            ],
+            "docs": "https://docs.perplexity.ai/guides/bots"
+        },
+        {
+            "pattern": "Perplexity-User",
+            "name": "Perplexity-User",
+            "vendor": "Perplexity",
+            "methods": [
+                { "type": "ip_ranges", "feed": "perplexity-user", "on_mismatch": "forged" }
+            ],
+            "docs": "https://docs.perplexity.ai/guides/bots"
+        },
+        {
+            "pattern": "CCBot",
+            "name": "CCBot",
+            "vendor": "Common Crawl",
+            "methods": [],
+            "note": "Common Crawl veroeffentlicht weder Prefix-Liste noch PTR. Nicht verifizierbar — also nie als Faelschung behandeln.",
+            "docs": "https://commoncrawl.org/ccbot"
+        },
+        {
+            "pattern": "Bytespider",
+            "name": "Bytespider",
+            "vendor": "ByteDance",
+            "methods": [],
+            "note": "Keine dokumentierte Verifikationsmethode."
+        },
+        {
+            "pattern": "SemrushBot",
+            "name": "SemrushBot",
+            "vendor": "Semrush",
+            "methods": [
+                { "type": "rdns", "suffixes": [".semrush.com"], "on_mismatch": "unverifiable" }
+            ]
+        },
+        {
+            "pattern": "AhrefsBot",
+            "name": "AhrefsBot",
+            "vendor": "Ahrefs",
+            "methods": [
+                { "type": "rdns", "suffixes": [".ahrefs.com", ".ahrefs.net"], "on_mismatch": "unverifiable" }
+            ],
+            "docs": "https://ahrefs.com/robot"
+        },
+        {
+            "pattern": "DataForSeoBot",
+            "name": "DataForSeoBot",
+            "vendor": "DataForSEO",
+            "methods": [
+                { "type": "rdns", "suffixes": [".dataforseo.com"], "on_mismatch": "unverifiable" }
+            ]
+        },
+        {
+            "pattern": "PetalBot",
+            "name": "PetalBot",
+            "vendor": "Huawei",
+            "methods": [
+                { "type": "rdns", "suffixes": [".aspiegel.com", ".petalsearch.com"], "on_mismatch": "unverifiable" }
+            ]
+        },
+        {
+            "pattern": "MJ12bot",
+            "name": "MJ12bot",
+            "vendor": "Majestic",
+            "methods": [],
+            "note": "Verteiltes Crawler-Netz auf fremden Anschluessen. Herkunft laesst sich grundsaetzlich nicht pruefen."
+        },
+        {
+            "pattern": "Sogou",
+            "name": "Sogou",
+            "vendor": "Sogou",
+            "methods": [
+                { "type": "rdns", "suffixes": [".sogou.com"], "on_mismatch": "unverifiable" }
+            ]
+        },
+        {
+            "pattern": "Screaming Frog",
+            "name": "Screaming Frog",
+            "vendor": "Screaming Frog",
+            "methods": [],
+            "note": "Ein Desktop-Programm. Es gibt keine Anbieter-Adressen, gegen die man pruefen koennte."
+        }
+    ]
+}

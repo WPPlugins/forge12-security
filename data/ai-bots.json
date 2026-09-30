@@ -1,0 +1,283 @@
+{
+    "schema_version": 1,
+    "updated": "2026-07-27",
+    "types": {
+        "training": "Collects content to train or fine-tune AI models.",
+        "assistant": "Fetches a page because a person asked an AI assistant about it.",
+        "search": "Indexes content for an AI-powered search or answer engine.",
+        "unknown": "Identifies as an AI agent but its purpose is not documented."
+    },
+    "bots": [
+        {
+            "id": "gptbot",
+            "name": "GPTBot",
+            "vendor": "OpenAI",
+            "type": "training",
+            "pattern": "GPTBot",
+            "robots_token": "GPTBot",
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "id": "chatgpt-user",
+            "name": "ChatGPT-User",
+            "vendor": "OpenAI",
+            "type": "assistant",
+            "pattern": "ChatGPT-User",
+            "robots_token": "ChatGPT-User",
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "id": "oai-searchbot",
+            "name": "OAI-SearchBot",
+            "vendor": "OpenAI",
+            "type": "search",
+            "pattern": "OAI-SearchBot",
+            "robots_token": "OAI-SearchBot",
+            "docs": "https://platform.openai.com/docs/bots"
+        },
+        {
+            "id": "claudebot",
+            "name": "ClaudeBot",
+            "vendor": "Anthropic",
+            "type": "training",
+            "pattern": "ClaudeBot",
+            "robots_token": "ClaudeBot",
+            "docs": "https://support.anthropic.com/en/articles/8896518"
+        },
+        {
+            "id": "claude-user",
+            "name": "Claude-User",
+            "vendor": "Anthropic",
+            "type": "assistant",
+            "pattern": "Claude-User",
+            "robots_token": "Claude-User",
+            "docs": "https://support.anthropic.com/en/articles/8896518"
+        },
+        {
+            "id": "claude-searchbot",
+            "name": "Claude-SearchBot",
+            "vendor": "Anthropic",
+            "type": "search",
+            "pattern": "Claude-SearchBot",
+            "robots_token": "Claude-SearchBot",
+            "docs": "https://support.anthropic.com/en/articles/8896518"
+        },
+        {
+            "id": "anthropic-ai",
+            "name": "anthropic-ai",
+            "vendor": "Anthropic",
+            "type": "training",
+            "pattern": "anthropic-ai",
+            "robots_token": "anthropic-ai",
+            "docs": "https://support.anthropic.com/en/articles/8896518"
+        },
+        {
+            "id": "google-extended",
+            "name": "Google-Extended",
+            "vendor": "Google",
+            "type": "training",
+            "pattern": "Google-Extended",
+            "robots_token": "Google-Extended",
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/overview-google-crawlers"
+        },
+        {
+            "id": "google-cloudvertexbot",
+            "name": "Google-CloudVertexBot",
+            "vendor": "Google",
+            "type": "assistant",
+            "pattern": "Google-CloudVertexBot",
+            "robots_token": "Google-CloudVertexBot",
+            "docs": "https://developers.google.com/search/docs/crawling-indexing/overview-google-crawlers"
+        },
+        {
+            "id": "perplexitybot",
+            "name": "PerplexityBot",
+            "vendor": "Perplexity",
+            "type": "search",
+            "pattern": "PerplexityBot",
+            "robots_token": "PerplexityBot",
+            "docs": "https://docs.perplexity.ai/guides/bots"
+        },
+        {
+            "id": "perplexity-user",
+            "name": "Perplexity-User",
+            "vendor": "Perplexity",
+            "type": "assistant",
+            "pattern": "Perplexity-User",
+            "robots_token": "Perplexity-User",
+            "docs": "https://docs.perplexity.ai/guides/bots"
+        },
+        {
+            "id": "ccbot",
+            "name": "CCBot",
+            "vendor": "Common Crawl",
+            "type": "training",
+            "pattern": "CCBot",
+            "robots_token": "CCBot",
+            "docs": "https://commoncrawl.org/ccbot"
+        },
+        {
+            "id": "bytespider",
+            "name": "Bytespider",
+            "vendor": "ByteDance",
+            "type": "training",
+            "pattern": "Bytespider",
+            "robots_token": "Bytespider",
+            "docs": ""
+        },
+        {
+            "id": "meta-externalagent",
+            "name": "Meta-ExternalAgent",
+            "vendor": "Meta",
+            "type": "training",
+            "pattern": "meta-externalagent",
+            "robots_token": "meta-externalagent",
+            "docs": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers"
+        },
+        {
+            "id": "meta-externalfetcher",
+            "name": "Meta-ExternalFetcher",
+            "vendor": "Meta",
+            "type": "assistant",
+            "pattern": "meta-externalfetcher",
+            "robots_token": "meta-externalfetcher",
+            "docs": "https://developers.facebook.com/docs/sharing/webmasters/web-crawlers"
+        },
+        {
+            "id": "applebot-extended",
+            "name": "Applebot-Extended",
+            "vendor": "Apple",
+            "type": "training",
+            "pattern": "Applebot-Extended",
+            "robots_token": "Applebot-Extended",
+            "docs": "https://support.apple.com/en-us/119829"
+        },
+        {
+            "id": "amazonbot",
+            "name": "Amazonbot",
+            "vendor": "Amazon",
+            "type": "training",
+            "pattern": "Amazonbot",
+            "robots_token": "Amazonbot",
+            "docs": "https://developer.amazon.com/amazonbot"
+        },
+        {
+            "id": "duckassistbot",
+            "name": "DuckAssistBot",
+            "vendor": "DuckDuckGo",
+            "type": "assistant",
+            "pattern": "DuckAssistBot",
+            "robots_token": "DuckAssistBot",
+            "docs": "https://duckduckgo.com/duckduckgo-help-pages/results/duckassistbot/"
+        },
+        {
+            "id": "youbot",
+            "name": "YouBot",
+            "vendor": "You.com",
+            "type": "search",
+            "pattern": "YouBot",
+            "robots_token": "YouBot",
+            "docs": ""
+        },
+        {
+            "id": "cohere-ai",
+            "name": "cohere-ai",
+            "vendor": "Cohere",
+            "type": "training",
+            "pattern": "cohere-ai",
+            "robots_token": "cohere-ai",
+            "docs": ""
+        },
+        {
+            "id": "cohere-training-data-crawler",
+            "name": "cohere-training-data-crawler",
+            "vendor": "Cohere",
+            "type": "training",
+            "pattern": "cohere-training-data-crawler",
+            "robots_token": "cohere-training-data-crawler",
+            "docs": ""
+        },
+        {
+            "id": "ai2bot",
+            "name": "AI2Bot",
+            "vendor": "Allen Institute for AI",
+            "type": "training",
+            "pattern": "AI2Bot",
+            "robots_token": "AI2Bot",
+            "docs": "https://allenai.org/crawler"
+        },
+        {
+            "id": "diffbot",
+            "name": "Diffbot",
+            "vendor": "Diffbot",
+            "type": "training",
+            "pattern": "Diffbot",
+            "robots_token": "Diffbot",
+            "docs": "https://docs.diffbot.com"
+        },
+        {
+            "id": "omgilibot",
+            "name": "Omgilibot",
+            "vendor": "Webz.io",
+            "type": "training",
+            "pattern": "omgilibot",
+            "robots_token": "omgilibot",
+            "docs": ""
+        },
+        {
+            "id": "webzio-extended",
+            "name": "Webzio-Extended",
+            "vendor": "Webz.io",
+            "type": "training",
+            "pattern": "Webzio-Extended",
+            "robots_token": "Webzio-Extended",
+            "docs": ""
+        },
+        {
+            "id": "imagesiftbot",
+            "name": "ImagesiftBot",
+            "vendor": "ImageSift",
+            "type": "training",
+            "pattern": "ImagesiftBot",
+            "robots_token": "ImagesiftBot",
+            "docs": ""
+        },
+        {
+            "id": "timpibot",
+            "name": "Timpibot",
+            "vendor": "Timpi",
+            "type": "training",
+            "pattern": "Timpibot",
+            "robots_token": "Timpibot",
+            "docs": ""
+        },
+        {
+            "id": "pangubot",
+            "name": "PanguBot",
+            "vendor": "Huawei",
+            "type": "training",
+            "pattern": "PanguBot",
+            "robots_token": "PanguBot",
+            "docs": ""
+        },
+        {
+            "id": "mistralai-user",
+            "name": "MistralAI-User",
+            "vendor": "Mistral AI",
+            "type": "assistant",
+            "pattern": "MistralAI-User",
+            "robots_token": "MistralAI-User",
+            "docs": ""
+        },
+        {
+            "id": "ai-agent-generic",
+            "name": "Unidentified AI agent",
+            "vendor": "",
+            "type": "unknown",
+            "pattern": "(?:LLM|GPT|AI)[- ]?(?:crawler|agent|bot)",
+            "regex": true,
+            "robots_token": "",
+            "docs": ""
+        }
+    ]
+}
