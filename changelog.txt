@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.7.17 =
+Changes to a firewall rule are now passed on to add-ons.
+
+* Creating, editing, deleting or resetting a firewall rule on the rules page now sends the same notice as a change to the IP block list. Add-ons that keep their own copy of the rules, such as a loader that runs before WordPress, write that copy again on that notice; until now it stayed as it was after a change on the rules page.
+
 = 3.7.16 =
 A server set to write files over FTP without the FTP extension no longer takes the site down.
 

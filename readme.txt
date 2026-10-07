@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.7.16
+Stable tag: 3.7.17
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -227,6 +227,11 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.7.17 =
+Changes to a firewall rule are now passed on to add-ons.
+
+* Creating, editing, deleting or resetting a firewall rule on the rules page now sends the same notice as a change to the IP block list. Add-ons that keep their own copy of the rules, such as a loader that runs before WordPress, write that copy again on that notice; until now it stayed as it was after a change on the rules page.
+
 = 3.7.16 =
 A server set to write files over FTP without the FTP extension no longer takes the site down.
 
@@ -266,6 +271,9 @@ An expired license from before 26 September 2026 keeps its Pro features, and an 
 * The license page says which of these applies.
 
 == Upgrade Notice ==
+
+= 3.7.17 =
+A rule changed on the rules page now also reaches add-ons that keep their own copy of the rules.
 
 = 3.7.16 =
 Fixes a fatal error on servers configured to write files over FTP without the FTP extension.

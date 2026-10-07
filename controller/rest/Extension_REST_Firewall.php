@@ -1241,6 +1241,10 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         $rule->save();
 
+        // Add-ons that keep their own copy of the rules write it again on this
+        // action.
+        do_action('forge12_security/firewall_data_changed');
+
         return new \WP_REST_Response([
             'message' => __('Rule created successfully.', 'forge12-security'),
             'id'      => $rule->get_id(),
@@ -1309,6 +1313,10 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         $rule->save();
 
+        // Add-ons that keep their own copy of the rules write it again on this
+        // action.
+        do_action('forge12_security/firewall_data_changed');
+
         return new \WP_REST_Response([
             'message' => __('Rule updated successfully.', 'forge12-security'),
             'rule'    => [
@@ -1357,6 +1365,10 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         $model->delete_by(['id' => $id]);
 
+        // Add-ons that keep their own copy of the rules write it again on this
+        // action.
+        do_action('forge12_security/firewall_data_changed');
+
         return new \WP_REST_Response([
             'message' => __('Rule deleted successfully.', 'forge12-security'),
         ], 200);
@@ -1386,6 +1398,10 @@ class Extension_REST_Firewall extends BaseControllerComponent
         if ($waf instanceof Extension_Firewall_WAF) {
             $inserted = $waf->load_default_rules();
         }
+
+        // Add-ons that keep their own copy of the rules write it again on this
+        // action.
+        do_action('forge12_security/firewall_data_changed');
 
         return new \WP_REST_Response([
             /* translators: %d: number of rules reloaded */
