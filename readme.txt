@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.7.17
+Stable tag: 3.7.18
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -227,6 +227,11 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.7.18 =
+Unused columns and indexes left in the plugin tables by an older add-on release are removed.
+
+* Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
+
 = 3.7.17 =
 Changes to a firewall rule are now passed on to add-ons.
 
@@ -271,6 +276,9 @@ An expired license from before 26 September 2026 keeps its Pro features, and an 
 * The license page says which of these applies.
 
 == Upgrade Notice ==
+
+= 3.7.18 =
+Tidies up unused table columns and indexes; no settings or records change.
 
 = 3.7.17 =
 A rule changed on the rules page now also reaches add-ons that keep their own copy of the rules.

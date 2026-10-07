@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.7.17
+ * Version:           3.7.18
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.7.17');
+define('F12_SECURITY_VERSION', '3.7.18');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -259,6 +259,9 @@ class Forge12_Security extends BaseApp
             foreach ($schemas as $schema) {
                 dbDelta($schema);
             }
+
+            // dbDelta adds columns and indexes but never removes any.
+            self::drop_leftover_table_parts();
 
             $this->forget_recaptcha_settings();
 
@@ -511,6 +514,71 @@ class Forge12_Security extends BaseApp
             // transaction the surrounding request happens to be inside.
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- table name is built from the prefix.
             $wpdb->query("DELETE FROM $table");
+        }
+    }
+
+    /**
+     * Remove columns and indexes that an older add-on release left in tables of this plugin.
+     *
+     * Up to its release 3.6.15 the Pro add-on ran table definitions of its own
+     * for the firewall rule, rate limit and two-factor tables. dbDelta added
+     * what those definitions had and this plugin's did not, and never removes
+     * anything, so installations that ran both carry a few unused columns and
+     * indexes. Nothing reads them; the indexes cost a little on every write.
+     *
+     * Only the named parts go, and only where they exist. The two rate limit
+     * columns go only when the table also has this plugin's own counter
+     * columns, so a table built the other way round is never stripped of the
+     * columns it counts in.
+     *
+     * @return void
+     * @since 3.7.17
+     */
+    public static function drop_leftover_table_parts(): void
+    {
+        global $wpdb;
+
+        $parts = [
+            ['firewall_rules', 'index', 'idx_is_enabled'],
+            ['firewall_rules', 'index', 'idx_priority'],
+            ['rate_limits', 'index', 'idx_ip_endpoint'],
+            ['rate_limits', 'column', 'endpoint'],
+            ['rate_limits', 'column', 'hit_count'],
+            ['two_factor', 'column', 'verified_at'],
+        ];
+
+        $has_column = static function (string $table, string $column) use ($wpdb): bool {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is built from the prefix, the column name is prepared.
+            return null !== $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM `$table` LIKE %s", $column));
+        };
+
+        foreach ($parts as [$name, $kind, $part]) {
+            $table = $wpdb->prefix . 'f12sec_' . $name;
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange -- one-off upgrade step on the plugin's own table.
+            if ((string) $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
+                continue;
+            }
+
+            if ('rate_limits' === $name && !($has_column($table, 'endpoint_type') && $has_column($table, 'request_count'))) {
+                continue;
+            }
+
+            if ('index' === $kind) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name is built from the prefix, the key name is prepared.
+                $present = null !== $wpdb->get_var($wpdb->prepare("SHOW INDEX FROM `$table` WHERE Key_name = %s", $part));
+                $statement = "ALTER TABLE `$table` DROP INDEX `$part`";
+            } else {
+                $present = $has_column($table, $part);
+                $statement = "ALTER TABLE `$table` DROP COLUMN `$part`";
+            }
+
+            if (!$present) {
+                continue;
+            }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.NotPrepared -- fixed statement over names from the list above.
+            $wpdb->query($statement);
         }
     }
 

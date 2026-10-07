@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.7.18 =
+Unused columns and indexes left in the plugin tables by an older add-on release are removed.
+
+* Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
+
 = 3.7.17 =
 Changes to a firewall rule are now passed on to add-ons.
 
