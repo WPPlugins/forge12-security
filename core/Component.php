@@ -31,7 +31,7 @@ class Component extends BaseObject
      * @param BaseObject|null $object An optional pre-instantiated object.
      * @since 1.0.0
      */
-    public function __construct(string $name, string $path, BaseObject $object = null)
+    public function __construct(string $name, string $path, ?BaseObject $object = null)
     {
         parent::__construct();
         $this->name = $name;

@@ -45,10 +45,12 @@ final class BlockPage
      * @param string $heading Headline, already translated, unescaped.
      * @param string $intro   One sentence of explanation, already translated, unescaped.
      * @param string $reason  Why this request was refused. Empty to omit the box.
+     * @param array  $unblock Optional pointer for a refused person: 'text', 'code', 'url', 'label' (all unescaped, already
+     *                        translated). Empty to omit. The address is a link for the person to follow, never loaded by the page.
      * @return void
      * @since  3.4.7
      */
-    public static function render(int $status, string $heading, string $intro, string $reason = ''): void
+    public static function render(int $status, string $heading, string $intro, string $reason = '', array $unblock = []): void
     {
         if (!headers_sent()) {
             status_header($status);
@@ -56,7 +58,7 @@ final class BlockPage
             header('Content-Type: text/html; charset=' . get_bloginfo('charset'));
         }
 
-        $document = self::document($status, $heading, $intro, $reason);
+        $document = self::document($status, $heading, $intro, $reason, $unblock);
 
         /**
          * Filters the finished block page before it is sent.
@@ -116,10 +118,11 @@ final class BlockPage
      * @param string $heading Headline, unescaped.
      * @param string $intro   Explanation, unescaped.
      * @param string $reason  Refusal reason, unescaped. Empty to omit.
+     * @param array  $unblock Pointer for a refused person (see render()). Empty to omit.
      * @return string The finished HTML document.
      * @since  3.4.7
      */
-    private static function document(int $status, string $heading, string $intro, string $reason): string
+    private static function document(int $status, string $heading, string $intro, string $reason, array $unblock = []): string
     {
         $lang = str_replace('_', '-', (string) get_bloginfo('language'));
         $site_name = (string) get_bloginfo('name');
@@ -155,6 +158,14 @@ final class BlockPage
             $html .= '<div class="reason">' . esc_html($reason) . '</div>';
         }
 
+        if (self::unblock_is_usable($unblock)) {
+            $html .= '<div class="unblock">'
+                . '<p>' . esc_html((string) $unblock['text']) . '</p>'
+                . '<p><code>' . esc_html((string) $unblock['code']) . '</code></p>'
+                . '<p><a href="' . esc_url((string) $unblock['url'], ['https']) . '" rel="noopener noreferrer">' . esc_html((string) $unblock['label']) . '</a></p>'
+                . '</div>';
+        }
+
         if ('' !== $site_name) {
             $html .= '<div class="footer">' . esc_html(sprintf(
                 /* translators: %s: name of this website */
@@ -164,6 +175,23 @@ final class BlockPage
         }
 
         return $html . '</div></body></html>';
+    }
+
+    /**
+     * Whether the pointer has everything it needs: text, code, an https address and a label.
+     *
+     * @param array $unblock The pointer.
+     * @return bool
+     */
+    private static function unblock_is_usable(array $unblock): bool
+    {
+        foreach (['text', 'code', 'url', 'label'] as $key) {
+            if (!isset($unblock[$key]) || !is_string($unblock[$key]) || '' === trim($unblock[$key])) {
+                return false;
+            }
+        }
+
+        return 0 === strpos($unblock['url'], 'https://');
     }
 
     /**
@@ -225,6 +253,9 @@ final class BlockPage
             . 'h1{color:#1d2327;font-size:24px;margin-bottom:8px}'
             . 'p{color:#646970;font-size:15px;line-height:1.5;margin-bottom:16px}'
             . '.reason{background:#fef2f2;color:#d63638;padding:12px 16px;border-radius:8px;font-size:14px}'
+            . '.unblock{margin-top:20px;padding-top:16px;border-top:1px solid #dcdcde}'
+            . '.unblock code{display:inline-block;max-width:100%;overflow-wrap:anywhere;background:#f6f7f7;padding:8px 12px;border-radius:6px;font-size:12px;color:#1d2327}'
+            . '.unblock a{color:#2271b1}'
             . '.footer{margin-top:24px;font-size:12px;color:#a7aaad}'
             . '@media (prefers-color-scheme:dark){'
             . 'body{background:#1d2327;color:#f0f0f1}'
@@ -232,6 +263,9 @@ final class BlockPage
             . 'h1{color:#f0f0f1}'
             . 'p{color:#c3c4c7}'
             . '.reason{background:#3c2325;color:#f86368}'
+            . '.unblock{border-top-color:#50575e}'
+            . '.unblock code{background:#1d2327;color:#f0f0f1}'
+            . '.unblock a{color:#72aee6}'
             . '}';
     }
 }

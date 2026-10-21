@@ -92,6 +92,21 @@ delete_option('f12_security_monitoring_token');
 delete_option('f12_security_monitoring_panel_url');
 delete_option('f12_security_monitoring_site_id');
 delete_option('f12_security_monitoring_outbox');
+delete_option('f12sec_ss_pepper');
+delete_option('f12sec_ss_pepper_failed');
+delete_option('f12sec_ss_http_pause');
+delete_option('f12sec_ss_avv_required');
+delete_option('f12sec_ss_diagnosis');
+delete_option('f12sec_ss_debug_until');
+delete_option('f12sec_ss_send_last');
+delete_option('f12sec_ss_feed_last');
+delete_option('f12sec_ss_feed_etag');
+delete_option('f12sec_ss_queue');
+delete_option('f12sec_ss_send_offset');
+delete_option('f12sec_ss_feed');
+delete_option('f12sec_ss_feed_meta');
+delete_option('f12sec_ss_feed_offset');
+delete_option('f12sec_ss_feed_failed');
 
 // Written by the Pro add-on, cleaned up here as well as there: a site that
 // removes Pro by deleting its folder never runs Pro's uninstall, and the
@@ -142,6 +157,8 @@ wp_clear_scheduled_hook('f12sec_vulnerability_scan');
 wp_clear_scheduled_hook('f12sec_db_scan');
 wp_clear_scheduled_hook('f12sec_ai_bot_cleanup');
 wp_clear_scheduled_hook('f12sec_pro_file_scan');
+wp_clear_scheduled_hook('f12sec_ss_send');
+wp_clear_scheduled_hook('f12sec_ss_feed_fetch');
 
 // Extended Protection: the configuration always, the loader unless PHP may
 // still be naming it (see above). Both uploads/ and, for installations older

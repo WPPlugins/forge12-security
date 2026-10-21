@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.7.18
+Stable tag: 3.8.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -186,6 +186,38 @@ A behaviour check on the login, registration and password reset forms, and the
 only feature that loads a script into a visitor's browser — on those three forms
 only. The visitor's IP address reaches the service. Operated by Forge12
 Interactive GmbH from Germany.
+
+Further, separate switches in the Hardening settings, all off by default and all
+working from your server rather than from a visitor's browser. The first reports
+suspicious requests: your server reports a request when the firewall blocked it,
+the rate limiter throttled it, a honeypot caught it, or its claim to be a known
+crawler failed verification. These signals can be wrong, so a legitimate visitor
+can be reported as well. Sent are a keyed hash of the IP address prefix and the
+User-Agent, a reason code and the time rounded to the hour, and for crawlers that
+proved who they are, their name. No IP address and no User-Agent are sent in
+clear text. The key is issued per account by SilentShield and rotates, so the
+hashes cannot be compared between accounts; SilentShield knows the key and can
+recompute the hash for any address and User-Agent it wants to test, so the hash
+is pseudonymous to the provider, not anonymous, and can still count as personal
+data. The purpose is bot defence for your site, the lawful basis is your
+legitimate interest in security (Art. 6(1)(f) GDPR), which you have to assess
+yourself, and the sentence belongs in your privacy policy; the plugin's Data
+Protection screen drafts it. A separate switch sends two coarse features of
+logins judged human, without any identifier: the browser family and the main
+language of the browser. Neither the address, the User-Agent nor a hash is sent
+with them. The last switch fetches a
+signed list of known bot fingerprints, which is matched on your server; nothing
+about your visitors is sent for that lookup. These three switches need the API
+key, and the server key from the SilentShield dashboard (the secret counterpart
+of the API key, used only by your server and never shown to a visitor), and do
+nothing without them.
+
+Limits are set by the service, not by the plugin: the plugin contains the whole
+feature and uses whatever the service returns. At present the service allows an
+account up to 5,000 entries in the list and up to 5,000 reports a day. Above the
+daily limit it answers that there were too many requests; the plugin then waits
+and asks again later, and your site carries on unchanged. These limits can
+change on the service's side without a plugin update.
 Terms: https://silentshield.io/terms/
 Privacy policy: https://silentshield.io/privacy/
 
@@ -227,55 +259,48 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.8.2 =
+SilentShield: a blocked person can ask for the block to be lifted, and the reputation list no longer runs out unnoticed.
+
+* The block page for a listed fingerprint now carries a code and a link to the request page on silentshield.io, in the language of the website. It appears only while the service takes requests (it says so in its signed list). The code is the service's name for your account plus the visitor's own fingerprint; nothing is sent from your server, and nothing is loaded by the page: the visitor follows the link if they want to.
+* The block page now looks like this plugin's other block pages instead of the bare WordPress error page.
+* The reputation list is fetched every hour instead of twice a day, so a request granted on silentshield.io and newly listed bots reach the site within the hour. An unchanged list costs one short answer without a body.
+* A stored list that had run out was never replaced for as long as the service's list did not change, because the service kept answering "not modified". The plugin now asks for a full list whenever the stored one has expired.
+* On PHP 8.4 the plugin no longer triggers a deprecation notice when it starts (an implicitly nullable parameter in the component base class).
+
+= 3.8.1 =
+SilentShield: the way in is now the registration.
+
+* The SilentShield page sends you to the registration on silentshield.io instead of the key-only page. The bot hints and the reputation list need a server key, and that needs an account; the key-only page covers the website key for the login check alone.
+
+= 3.8.0 =
+Optional bot reporting and a reputation list for the SilentShield service, both off by default.
+
+* New in the Hardening settings, once SilentShield is switched on and a server key is entered (the secret key from the SilentShield dashboard, not the website key): "Report bot hints" sends a keyed hash of the network segment and User-Agent, a reason code and the hour, never the address or User-Agent itself, when the firewall blocks a request, rate limiting slows it, a honeypot catches it or a crawler fails verification. These are hints, not proof: a legitimate visitor who trips the firewall is reported too.
+* "Use reputation list" loads a signed list of known bot fingerprints and compares requests with it on your own server; nothing about your visitors is sent for that. "Log only", the default, records who would be affected and acts on nothing. "Enforce" blocks listed fingerprints or shows them a short computing task in the browser. The task only slows simple bots down. On the login page and in wp-admin a block becomes the task, so an administrator cannot be locked out. Hosts that replace 4xx error pages can hide the task page, so do not use Enforce there.
+* The Data Protection screen drafts the matching sentences for your privacy policy, including the cookie that lives for 30 minutes after the task is solved. A separate switch sends two coarse features of logins judged to be human, without any identifier: the browser family and the main language of the browser.
+* A new SilentShield page under Hardening holds the keys, the switches and the mode, shows what each part does and what it sends before a key is entered, and afterwards the state of the connection and the list, a chart of the last 14 days and every batch of hints sent.
+* The audit log records each batch of hints sent (counts, reasons and the coarse features, hashes cut short), each list update, each fetch of the key for the hashes and each pause of a call.
+* The Logs page lists the new events.
+* If SilentShield reports that no data processing agreement (AVV) is on record for the account, the Hardening settings say so, the plugin leaves the service alone for a day, and entering the server key again or pressing Check key makes it ask at once.
+* Under both key fields on the SilentShield page a status line says whether the key was accepted, is in use, or why not (unknown key, no agreement on record, feature switched off, service unreachable). Saving a key and pressing Check key ask the service for real.
+* The audit log and the SilentShield page now show every call to the service as one line: the path, the start of the key, the status, the result and the time it took. A key is never written in full. A switch on the SilentShield page also keeps, for 30 minutes, what was sent and what came back, with keys, the pepper and fingerprints blanked.
+
 = 3.7.18 =
 Unused columns and indexes left in the plugin tables by an older add-on release are removed.
 
 * Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
 
-= 3.7.17 =
-Changes to a firewall rule are now passed on to add-ons.
-
-* Creating, editing, deleting or resetting a firewall rule on the rules page now sends the same notice as a change to the IP block list. Add-ons that keep their own copy of the rules, such as a loader that runs before WordPress, write that copy again on that notice; until now it stayed as it was after a change on the rules page.
-
-= 3.7.16 =
-A server set to write files over FTP without the FTP extension no longer takes the site down.
-
-* Where WordPress was configured to write files over FTP but PHP has no FTP support, every request ended with a fatal error as soon as the plugin wrote a protection file. The plugin now recognises a file system that could not be set up and leaves the write out.
-
-= 3.7.15 =
-Forge12 Security is now distributed through WordPress.org, and installations that received their updates from forge12.com switch over by themselves.
-
-* An installation that received updates from forge12.com replaces itself with the WordPress.org copy on the next visit to the dashboard. Settings, records and findings are kept, and automatic updates stay switched on if they were.
-* If a server does not allow the switch, for example because plugins cannot be installed from the dashboard, a notice explains how to do it by hand and offers to try again.
-* Deleting one of two installed copies of the plugin no longer removes the settings and records the other copy still uses.
-* The WordPress.org package includes the German translation.
-
-= 3.7.14 =
-Settings that went back to their old value after saving now stay, and a finding is emailed once instead of on every check.
-
-* The scan steps "Unpublished Files" and "Persistence", and "Seconds per Scan Request", were confirmed as saved but showed their previous value on the next load. They are now saved.
-* Saving on one screen could undo settings changed on another screen during the same visit, for example a hardening switch after "Save all Settings". Each screen now saves only what was changed on it.
-* The audit log switch reported success without changing anything. It now switches audit logging on and off.
-* "Not listed on WordPress.org, so it cannot be checked there" is information for the log and is no longer sent by email.
-* An outdated or abandoned plugin or theme, and a known vulnerability, are emailed when they are first found, not again on every check. The log still records them each time. A new version, a new vulnerability or a change of state is emailed again.
-* Plugins listed on WordPress.org were missing from the vulnerability overview, because their last-update date did not fit the database field. They are now listed.
-* The setup wizard showed brute-force protection as a switch that could be turned off. The protection is always on, and the wizard now shows it that way.
-* "Custom Login URL" on the Hardening screen looked like a switch but only shows whether a login address is set. It no longer reacts to clicks.
-* The plugin's own menu, the test email and the footer of alert emails now use the plugin's name, Forge12 Security, instead of the old short form.
-
-= 3.7.13 =
-An expired license from before 26 September 2026 keeps its Pro features, and an unreachable license server no longer switches anything off.
-
-* A license whose term began before 26 September 2026 keeps the Pro features of the installed version after it expires. Updates and support end with the term.
-* A license whose term begins on or after 26 September 2026 pauses the Pro features when it expires. All settings and data are kept, and a new license resumes them at once.
-* If the license server cannot be reached, the last known license status stays in force. A license that expires during such an outage keeps its Pro features for another 14 days, in case it has already been renewed.
-* If the license server has not been reachable for more than seven days, a notice on the plugin's screens says so. Nothing is switched off.
-* A suspended or revoked license switches the Pro features off, whatever its model.
-* A license renewed on the same key keeps, once its new term has expired, the Pro features up to the Forge12 Security Pro version its earlier term covered.
-* A license is valid until the end of its last day, German time, as the license server counts it. Dates are judged by the license server's clock, so a wrong clock on the web server neither ends a license early nor keeps it running.
-* The license page says which of these applies.
-
 == Upgrade Notice ==
+
+= 3.8.2 =
+A blocked person can ask for the block to be lifted, the reputation list no longer runs out unnoticed, and PHP 8.4 notices are gone.
+
+= 3.8.1 =
+The SilentShield page now points to the registration for the server key. Nothing changes for sites that already have their keys.
+
+= 3.8.0 =
+New optional SilentShield features, all off by default. Nothing is sent or blocked until you switch them on and enter a server key.
 
 = 3.7.18 =
 Tidies up unused table columns and indexes; no settings or records change.

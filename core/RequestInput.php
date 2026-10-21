@@ -78,6 +78,52 @@ final class RequestInput
     }
 
     /**
+     * The request method as sent.
+     *
+     * Not upper-cased: methods are case-sensitive, and a caller asking for GET
+     * must not get a yes for "get". Anything outside printable ASCII is
+     * encoded, as in a URI.
+     *
+     * @return string The sanitised value, or ''.
+     */
+    public static function method(): string
+    {
+        if (!isset($_SERVER['REQUEST_METHOD']) || !is_string($_SERVER['REQUEST_METHOD'])) {
+            return '';
+        }
+
+        return self::encode('/[^\x21-\x7E]/', wp_unslash($_SERVER['REQUEST_METHOD']));
+    }
+
+    /**
+     * The Accept header as sent, for matching.
+     *
+     * @return string The sanitised value, or ''.
+     */
+    public static function accept(): string
+    {
+        if (!isset($_SERVER['HTTP_ACCEPT']) || !is_string($_SERVER['HTTP_ACCEPT'])) {
+            return '';
+        }
+
+        return self::for_matching(wp_unslash($_SERVER['HTTP_ACCEPT']));
+    }
+
+    /**
+     * The Accept-Language header as sent, for matching.
+     *
+     * @return string The sanitised value, or ''.
+     */
+    public static function accept_language(): string
+    {
+        if (!isset($_SERVER['HTTP_ACCEPT_LANGUAGE']) || !is_string($_SERVER['HTTP_ACCEPT_LANGUAGE'])) {
+            return '';
+        }
+
+        return self::for_matching(wp_unslash($_SERVER['HTTP_ACCEPT_LANGUAGE']));
+    }
+
+    /**
      * Any request value, prepared for pattern matching.
      *
      * Control characters are encoded; valid UTF-8 text stays as it is. A value

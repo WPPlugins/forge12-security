@@ -11,6 +11,8 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseController;
+use Forge12\Security\Core\SilentShield_Links;
+use Forge12\Security\Core\SilentShield_Transport_Http;
 
 require_once __DIR__ . '/Extension_UI_Menu.php';
 require_once __DIR__ . '/Extension_UI_DashboardWidget.php';
@@ -123,7 +125,13 @@ class ControllerUI extends BaseController
         }
 
         $settings = $app->get_settings();
-        unset($settings['hardening_silentshield_api_key']);
+        // The keys themselves never go into the page. The screen still has to know
+        // that they exist and what the service last said about the account, or a
+        // freshly loaded page shows neither the key section nor its notice.
+        $settings['hardening_silentshield_api_key_saved']    = !empty($settings['hardening_silentshield_api_key']);
+        $settings['hardening_silentshield_server_key_saved'] = !empty($settings['hardening_silentshield_server_key']);
+        $settings['hardening_silentshield_avv_required']     = SilentShield_Transport_Http::avv_required();
+        unset($settings['hardening_silentshield_api_key'], $settings['hardening_silentshield_server_key']);
 
         $standalone = strpos($hook, Extension_Auth_TwoFactor::ENROLMENT_SLUG) !== false ? '2fa' : '';
 
@@ -138,6 +146,7 @@ class ControllerUI extends BaseController
             'homeUrl'        => esc_url_raw(trailingslashit(home_url('/'))),
             'pluginUrl'      => F12_SECURITY_URL,
             'standalone'     => $standalone,
+            'silentshield'   => ['base' => SilentShield_Links::base()],
             'canManageUsers' => true,
         ]) . ';', 'before');
     }

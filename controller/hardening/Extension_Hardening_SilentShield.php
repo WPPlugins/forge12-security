@@ -41,6 +41,11 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\SilentShield_Diagnosis;
+use Forge12\Security\Core\SilentShield_Exchange;
+use Forge12\Security\Core\SilentShield_HumanFeatures;
+use Forge12\Security\Core\SilentShield_Pepper;
+use Forge12\Security\Core\SilentShield_Transport_Http;
 use Forge12\Security\Forge12_Security;
 
 class Extension_Hardening_SilentShield extends BaseControllerComponent
@@ -112,19 +117,14 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
     }
 
     /**
-     * Say whether the service accepts this key.
-     *
-     * This exists because of the way the check fails. Failing open is right —
-     * see the class comment — but it means a key that is wrong, expired or
-     * mistyped produces no error anywhere: logins simply carry on unprotected,
-     * and the operator has every reason to believe they are covered because
-     * nothing told them otherwise. Silence is the worst possible report for a
-     * security feature, so there has to be a way to ask.
+     * Ask the service about the website key and the server key, and say what came back.
      *
      * What it reports is only what can honestly be determined: whether the host
-     * answered at all, and what it said about the key. The verdict for the
-     * dummy nonce sent along is deliberately ignored — of course it is not a
-     * human, it was never a browser.
+     * answered at all, and what it said about each key. The verdict for the
+     * dummy nonce sent along is deliberately ignored: of course it is not a
+     * human, it was never a browser. Pressing the button is also the operator
+     * asking the reputation service again, for instance after accepting the
+     * agreement in the dashboard.
      *
      * @param \WP_REST_Request $request The REST request.
      * @return \WP_REST_Response What the service said.
@@ -135,65 +135,100 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
         $key = trim((string) $request->get_param('key'));
 
         if ('' === $key) {
-            $key = (string) Forge12_Security::getInstance()->get_settings()['hardening_silentshield_api_key'];
+            $key = (string) (Forge12_Security::getInstance()->get_settings()['hardening_silentshield_api_key'] ?? '');
         }
 
-        if ('' === $key) {
-            return new \WP_REST_Response([
-                'ok'      => false,
-                'message' => __('No key to check. Enter one first.', 'forge12-security'),
-            ], 200);
+        $probe  = SilentShield_Diagnosis::probe_website($key);
+        $server = SilentShield_Diagnosis::probe_server();
+
+        SilentShield_Diagnosis::remember($probe['code'], $server, $probe['error']);
+
+        $data                 = $this->message_for($probe);
+        $about_server         = $this->server_message_for($server);
+        $data['ok']           = $data['ok'] && $about_server['ok'];
+        $data['message']      = $data['message'] . ' ' . $about_server['message'];
+        $data['avv_required'] = SilentShield_Transport_Http::avv_required();
+        $data['website']      = $probe['code'];
+        $data['server']       = $server;
+
+        return new \WP_REST_Response($data, 200);
+    }
+
+    /**
+     * The sentence for what the server key's probe found.
+     *
+     * @param string $code One of the server codes.
+     * @return array{ok: bool, message: string}
+     */
+    private function server_message_for(string $code): array
+    {
+        switch ($code) {
+            case 'ok':
+                return ['ok' => true, 'message' => __('The server key works: the reputation list is available.', 'forge12-security')];
+
+            case 'invalid_key':
+                return ['ok' => false, 'message' => __('The service refused the server key.', 'forge12-security')];
+
+            case 'avv_required':
+                return ['ok' => false, 'message' => __('The server key needs the data processing agreement first (Billing & invoices in the SilentShield dashboard).', 'forge12-security')];
+
+            case 'feature_off':
+                return ['ok' => false, 'message' => __('The reputation list is not switched on for this account.', 'forge12-security')];
+
+            case 'rate_limited':
+                return ['ok' => false, 'message' => __('The service asks to wait before the next call with the server key.', 'forge12-security')];
+
+            case 'unreachable':
+                return ['ok' => false, 'message' => __('The service could not be reached with the server key.', 'forge12-security')];
+
+            case 'login_off':
+                return ['ok' => false, 'message' => __('The server key is only used while the login check is on.', 'forge12-security')];
+
+            case 'none':
+                return ['ok' => false, 'message' => __('No server key entered.', 'forge12-security')];
         }
 
-        $response = wp_remote_post(self::resolved_api_url() . '/v1/verify', [
-            'headers' => [
-                'Content-Type' => 'application/json',
-                'api-key'      => $key,
-            ],
-            'body'    => wp_json_encode(['nonce' => 'f12sec-connection-test']),
-            'timeout' => 8,
-        ]);
+        return ['ok' => false, 'message' => __('The service answered the server key with an error.', 'forge12-security')];
+    }
 
-        if (is_wp_error($response)) {
-            return new \WP_REST_Response([
-                'ok'      => false,
-                'message' => sprintf(
-                    /* translators: %s: the error reported by the HTTP request */
-                    __('Could not reach the service: %s. Until it can be reached, logins are allowed through unchecked.', 'forge12-security'),
-                    $response->get_error_message()
-                ),
-            ], 200);
+    /**
+     * The sentence for what the login check's key probe found.
+     *
+     * @param array{code: string, http: int, error: string} $probe The probe's answer.
+     * @return array{ok: bool, message: string}
+     */
+    private function message_for(array $probe): array
+    {
+        switch ($probe['code']) {
+            case 'none':
+                return ['ok' => false, 'message' => __('No key to check. Enter one first.', 'forge12-security')];
+
+            case 'unreachable':
+                return [
+                    'ok'      => false,
+                    'message' => sprintf(
+                        /* translators: %s: the error reported by the HTTP request */
+                        __('Could not reach the service: %s. Until it can be reached, logins are allowed through unchecked.', 'forge12-security'),
+                        $probe['error']
+                    ),
+                ];
+
+            case 'invalid':
+                return ['ok' => false, 'message' => __('The service refused this key. Check it, or get a new one from silentshield.io. Until then, logins are allowed through unchecked.', 'forge12-security')];
+
+            case 'ok':
+                return ['ok' => true, 'message' => __('The service accepted this key. The login, registration and password reset forms are checked.', 'forge12-security')];
         }
 
-        $code = (int) wp_remote_retrieve_response_code($response);
-
-        // Keyed on the HTTP status rather than on the body, because the status
-        // is the one part of the answer whose meaning does not depend on the
-        // service's own field names.
-        if (401 === $code || 403 === $code) {
-            return new \WP_REST_Response([
-                'ok'      => false,
-                'message' => __('The service refused this key. Check it, or get a new one from silentshield.io. Until then, logins are allowed through unchecked.', 'forge12-security'),
-            ], 200);
-        }
-
-        if ($code >= 200 && $code < 300) {
-            return new \WP_REST_Response([
-                'ok'      => true,
-                'message' => __('The service accepted this key. The login, registration and password reset forms are protected.', 'forge12-security'),
-            ], 200);
-        }
-
-        return new \WP_REST_Response([
+        return [
             'ok'      => false,
             'message' => sprintf(
                 /* translators: %d: HTTP status code */
                 __('The service answered with an unexpected status (%d). Logins are allowed through unchecked until this is resolved.', 'forge12-security'),
-                $code
+                $probe['http']
             ),
-        ], 200);
+        ];
     }
-
     /**
      * Whether the operator has switched this on and given it a key.
      *
@@ -357,14 +392,31 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
             return null;
         }
 
-        $response = wp_remote_post(self::resolved_api_url() . '/v1/verify', [
+        $website_key = (string) Forge12_Security::getInstance()->get_settings()['hardening_silentshield_api_key'];
+        $started     = microtime(true);
+        $request     = wp_json_encode(['nonce' => $nonce]);
+        $response    = wp_remote_post(self::resolved_api_url() . '/v1/verify', [
             'headers' => [
                 'Content-Type' => 'application/json',
-                'api-key'      => (string) Forge12_Security::getInstance()->get_settings()['hardening_silentshield_api_key'],
+                'api-key'      => $website_key,
             ],
-            'body'    => wp_json_encode(['nonce' => $nonce]),
+            'body'    => $request,
             'timeout' => 5,
         ]);
+
+        $status = is_wp_error($response) ? 0 : (int) wp_remote_retrieve_response_code($response);
+        SilentShield_Exchange::record(
+            'POST',
+            '/v1/verify',
+            $website_key,
+            $started,
+            $status,
+            0 === $status ? 'unreachable' : SilentShield_Diagnosis::website_code($status, is_wp_error($response) ? '' : (string) wp_remote_retrieve_body($response)),
+            strlen((string) $request),
+            is_wp_error($response) ? 0 : strlen((string) wp_remote_retrieve_body($response)),
+            $request,
+            is_wp_error($response) ? '' : (string) wp_remote_retrieve_body($response)
+        );
 
         if (is_wp_error($response)) {
             do_action('forge12_security/log', 'silentshield_api_error', $response->get_error_message(), 'warning');
@@ -389,6 +441,27 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
             return null;
         }
 
-        return isset($body['verdict']) && 'human' === $body['verdict'];
+        $human = isset($body['verdict']) && 'human' === $body['verdict'];
+
+        if ($human) {
+            /**
+             * Filter the anonymous features reported for a human login.
+             *
+             * By default the browser family and the main language. Only keys
+             * on the signal queue's allowlist, with values it accepts, survive.
+             *
+             * @param array $features Feature values.
+             */
+            $features = apply_filters('forge12_security/silentshield/human_features', SilentShield_HumanFeatures::from_request());
+
+            /**
+             * Fires after the service judged a submission human.
+             *
+             * @param array $features Feature values.
+             */
+            do_action('forge12_security/silentshield/human_verified', is_array($features) ? $features : []);
+        }
+
+        return $human;
     }
 }

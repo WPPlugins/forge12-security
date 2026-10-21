@@ -1,0 +1,688 @@
+<?php
+/**
+ * @package Forge12Security
+ */
+
+namespace Forge12\Security\Controller;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\BlockPage;
+use Forge12\Security\Core\BotVerification;
+use Forge12\Security\Core\LogText;
+use Forge12\Security\Core\RequestInput;
+use Forge12\Security\Core\SilentShield_Challenge;
+use Forge12\Security\Core\SilentShield_Feed;
+use Forge12\Security\Core\SilentShield_Fingerprint;
+use Forge12\Security\Core\SilentShield_Gate;
+use Forge12\Security\Core\SilentShield_Links;
+use Forge12\Security\Core\TrustedIPs;
+use Forge12\Security\Forge12_Security;
+
+/**
+ * Acts on the SilentShield reputation feed for the current request.
+ *
+ * Runs on plugins_loaded priority 2, before the WAF (3) and the rate limiter,
+ * so a challenge submission is answered here and never reaches either.
+ *
+ * This is the part of the feature that can keep a visitor out of a site, so
+ * it fails open: any exemption, any missing piece and any error means the
+ * request goes on untouched. Only the evaluation and the preparation of a
+ * response are guarded; the exit paths sit outside the guard, so the guard
+ * never swallows the end of a request it decided on.
+ *
+ * In mode "log" (the default) nothing is ever done to a request. The gate
+ * only writes what it would have done.
+ */
+class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
+{
+    /** Seconds within which repeats of one event from one address fold into one log row. */
+    private const COALESCE_WINDOW = 300;
+
+    /**
+     * Register the gate.
+     *
+     * @return void
+     */
+    public function on_init(): void
+    {
+        add_action('plugins_loaded', [$this, 'inspect_request'], 2);
+    }
+
+    /**
+     * Decide on the current request and carry the decision out.
+     *
+     * @return void
+     */
+    public function inspect_request(): void
+    {
+        try {
+            $verdict = $this->evaluate();
+            $page    = '';
+
+            if ('challenge' === $verdict['action']) {
+                $page = $this->build_challenge_page();
+                if ('' === $page) {
+                    return;
+                }
+            }
+
+            $this->log_verdict($verdict);
+        } catch (\Throwable $e) {
+            return;
+        }
+
+        switch ($verdict['action']) {
+            case 'block':
+                $this->block();
+                return;
+            case 'challenge':
+                $this->challenge($page);
+                return;
+            case 'redirect':
+                $this->redirect_back();
+                return;
+            default:
+                return;
+        }
+    }
+
+    /**
+     * What the gate would do with the current request, without doing it.
+     *
+     * The only side effect is that a valid challenge submission sets the pass
+     * cookie, which is what answering it means.
+     *
+     * @return array{action: string, would: string|null, reason: string, fp: string, level: string, conf: string, downgraded: bool}
+     *         action is none, block, challenge, skip or redirect.
+     */
+    public function evaluate(): array
+    {
+        $app      = Forge12_Security::getInstance();
+        $settings = $app->get_settings();
+
+        if (!$this->is_switched_on($settings) || !$app->is_module_enabled('firewall')) {
+            return $this->pass('disabled');
+        }
+
+        if ($this->is_cli()) {
+            return $this->pass('exempt_cli');
+        }
+        if (wp_doing_cron()) {
+            return $this->pass('exempt_cron');
+        }
+        if ($this->is_rest_request()) {
+            return $this->pass('exempt_rest');
+        }
+        if (TrustedIPs::is_current_request_trusted()) {
+            return $this->pass('exempt_trusted_ip');
+        }
+        if ($this->is_logged_in()) {
+            return $this->pass('exempt_logged_in');
+        }
+
+        $mode = isset($settings['hardening_silentshield_feed_mode']) && is_string($settings['hardening_silentshield_feed_mode'])
+            ? $settings['hardening_silentshield_feed_mode']
+            : 'log';
+
+        if (!SilentShield_Feed::has_current_list()) {
+            return $this->pass('no_feed');
+        }
+
+        $fp = SilentShield_Fingerprint::for_current_request();
+        if ('' === $fp) {
+            return $this->pass('no_fingerprint');
+        }
+
+        $entry = SilentShield_Feed::lookup($fp);
+        if (null === $entry) {
+            return $this->pass('no_entry', $fp);
+        }
+
+        $decision = SilentShield_Gate::decide($entry, $mode, $this->can_challenge());
+
+        if ('none' === $decision['action'] && null === $decision['would']) {
+            return $this->pass('no_entry', $fp);
+        }
+
+        // Asked only now, for a request that is on the list: proving a crawler
+        // can cost a reverse DNS lookup, and that is not a price every request
+        // claiming to be Googlebot should pay at this point of the load.
+        if ($this->is_verified_crawler()) {
+            return $this->pass('exempt_verified_bot', $fp);
+        }
+
+        $verdict = [
+            'action'     => $decision['action'],
+            'would'      => $decision['would'],
+            'reason'     => 'feed_entry',
+            'fp'         => substr($fp, 0, 12),
+            'level'      => (string) $entry['level'],
+            'conf'       => (string) $entry['conf'],
+            'downgraded' => false,
+        ];
+
+        // The login page and wp-admin are the way back in for an operator. A
+        // block there could lock an administrator out with no way to undo it
+        // from inside the site, so it becomes a challenge: a person gets
+        // through, a simple bot is slowed down. POST and non-HTML requests
+        // stay "skip" under the same rule as everywhere else.
+        if ('block' === $verdict['action'] && $this->is_login_or_admin_navigation()) {
+            $verdict['action']     = $this->can_challenge() ? 'challenge' : 'skip';
+            $verdict['would']      = 'challenge';
+            $verdict['reason']     = 'block_downgraded';
+            $verdict['downgraded'] = true;
+        }
+
+        // A block stands, whatever the request carries. A pass cookie and a
+        // submission only ever answer a challenge: otherwise a client on the
+        // block list could post a seed, solve it and walk past its own block.
+        if ('challenge' !== $verdict['would']) {
+            return $verdict;
+        }
+
+        if (SilentShield_Challenge::has_valid_cookie()) {
+            return $this->pass('exempt_challenge_cookie', $fp);
+        }
+
+        // The challenge form posts back to the page it was shown on. Answered
+        // only in mode enforce: in mode log no page is ever shown, so a posted
+        // seed there is not ours to answer. Answered here and ended here, so
+        // the WAF and the rate limiter never see this POST.
+        if ('enforce' === $mode && $this->is_challenge_submission()) {
+            if (SilentShield_Challenge::handle_submission()) {
+                return array_merge($verdict, ['action' => 'redirect', 'would' => null, 'reason' => 'submission_solved', 'downgraded' => false]);
+            }
+
+            return array_merge($verdict, ['action' => 'challenge', 'would' => 'challenge', 'reason' => 'submission_failed', 'downgraded' => false]);
+        }
+
+        return $verdict;
+    }
+
+    /**
+     * Whether this request is WP-CLI.
+     *
+     * @return bool
+     */
+    protected function is_cli(): bool
+    {
+        return defined('WP_CLI') && WP_CLI;
+    }
+
+    /**
+     * Send the no-cache headers.
+     *
+     * @return void
+     */
+    protected function send_nocache_headers(): void
+    {
+        nocache_headers();
+    }
+
+    /**
+     * Send one header line, unless the headers are already out.
+     *
+     * @param string $line Complete header line.
+     * @return void
+     */
+    protected function send_header(string $line): void
+    {
+        if (!headers_sent()) {
+            header($line);
+        }
+    }
+
+    /**
+     * Ask page caches not to keep this response.
+     *
+     * @return void
+     */
+    protected function mark_uncacheable(): void
+    {
+        if (!defined('DONOTCACHEPAGE')) {
+            define('DONOTCACHEPAGE', true);
+        }
+    }
+
+    /**
+     * End the request.
+     *
+     * @return void
+     */
+    protected function terminate(): void
+    {
+        exit;
+    }
+
+    /**
+     * SilentShield configured (switch and key) and the feed switched on.
+     *
+     * Same condition as Extension_Hardening_SilentShieldFeed.
+     *
+     * @param array $settings Plugin settings.
+     * @return bool
+     */
+    private function is_switched_on(array $settings): bool
+    {
+        return !empty($settings['hardening_silentshield_enabled'])
+            && !empty($settings['hardening_silentshield_api_key'])
+            && !empty($settings['hardening_silentshield_use_feed']);
+    }
+
+    /**
+     * Whether the request is a REST API request.
+     *
+     * REST_REQUEST is not defined yet at plugins_loaded, so the URI decides:
+     * the path below the REST prefix, or a rest_route query parameter
+     * anywhere in the query, which is how WordPress itself decides. Compared
+     * undecoded; a real REST request never encodes its prefix.
+     *
+     * The URI alone is not enough. Only the front controller index.php serves
+     * the REST API: /wp-login.php?rest_route=1 runs the login page, and
+     * /wp-json/../wp-login.php sent with --path-as-is reaches it too. So the
+     * script WordPress is running has to be index.php, outside wp-admin, by
+     * $pagenow and, where the server names it, by SCRIPT_NAME: $pagenow is
+     * taken from PHP_SELF, which path info can extend
+     * (/wp-login.php/index.php makes it say index.php while wp-login.php runs).
+     *
+     * @return bool
+     */
+    private function is_rest_request(): bool
+    {
+        if (defined('REST_REQUEST') && REST_REQUEST) {
+            return true;
+        }
+
+        if ('index.php' !== $this->pagenow() || is_admin()) {
+            return false;
+        }
+
+        $script = RequestInput::uri('SCRIPT_NAME');
+        if ('' !== $script && 'index.php' !== basename($script)) {
+            return false;
+        }
+
+        $uri  = RequestInput::uri();
+        $path = (string) wp_parse_url($uri, PHP_URL_PATH);
+
+        // A dot segment has no business in a REST path and is how a path that
+        // starts with the prefix ends up somewhere else.
+        if (preg_match('#/\.\.?(/|$)#', $path)) {
+            return false;
+        }
+
+        $prefix    = '/' . trim((string) rest_get_url_prefix(), '/');
+        $home_path = rtrim((string) wp_parse_url(home_url('/'), PHP_URL_PATH), '/');
+
+        foreach (array_unique([$prefix, $home_path . $prefix]) as $candidate) {
+            if ($path === $candidate || str_starts_with($path, $candidate . '/')) {
+                return true;
+            }
+        }
+
+        $query = (string) wp_parse_url($uri, PHP_URL_QUERY);
+        if ('' !== $query) {
+            $args = [];
+            wp_parse_str($query, $args);
+
+            if (isset($args['rest_route'])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * The script WordPress says it is running, from $pagenow.
+     *
+     * Set by wp-includes/vars.php, which wp-settings.php loads before the
+     * plugins.
+     *
+     * @return string Basename such as 'index.php', or ''.
+     */
+    private function pagenow(): string
+    {
+        return isset($GLOBALS['pagenow']) && is_string($GLOBALS['pagenow']) ? $GLOBALS['pagenow'] : '';
+    }
+
+    /**
+     * Whether the request is the login page or wp-admin navigation.
+     *
+     * The login page: $pagenow or SCRIPT_NAME says wp-login.php, or the path
+     * is the custom login address of Extension_Hardening_LoginURL (served by
+     * index.php until wp_loaded, so neither of the first two names it here).
+     * wp-admin: the path lies below the admin URL, except admin-ajax.php and
+     * admin-post.php, which are endpoints for the front end rather than the
+     * way back into the site. Only logged-out visitors reach this point.
+     *
+     * @return bool
+     */
+    private function is_login_or_admin_navigation(): bool
+    {
+        $script = RequestInput::uri('SCRIPT_NAME');
+
+        if ('wp-login.php' === $this->pagenow() || ('' !== $script && 'wp-login.php' === basename($script))) {
+            return true;
+        }
+
+        $path    = rtrim((string) wp_parse_url(RequestInput::uri(), PHP_URL_PATH), '/');
+        $path_of = static function (string $url): string {
+            return rtrim((string) (wp_parse_url($url, PHP_URL_PATH) ?: ''), '/');
+        };
+
+        $app  = Forge12_Security::getInstance();
+        $slug = $app->is_module_enabled('hardening')
+            ? Extension_Hardening_LoginURL::normalize_slug((string) ($app->get_settings()['hardening_custom_login_slug'] ?? ''))
+            : '';
+        if ('' !== $slug && $path === $path_of(home_url($slug))) {
+            return true;
+        }
+
+        // A dot segment lets a path that starts below wp-admin end up on the
+        // front end ("/wp-admin/../?p=1"), and only a request WordPress itself
+        // routes to the admin counts: WP_ADMIN is fixed before plugins_loaded.
+        if (preg_match('#/\.\.?(/|$)#', $path) || !is_admin()) {
+            return false;
+        }
+
+        $admin = $path_of(admin_url());
+        if (!str_starts_with($path . '/', $admin . '/')) {
+            return false;
+        }
+
+        return !in_array($path, [$path_of(admin_url('admin-ajax.php')), $path_of(admin_url('admin-post.php'))], true);
+    }
+
+    /**
+     * Whether the request carries a valid logged_in cookie.
+     *
+     * At plugins_loaded no current user is set yet, so the cookie is asked
+     * directly. pluggable.php is loaded before plugins_loaded fires.
+     *
+     * @return bool
+     */
+    private function is_logged_in(): bool
+    {
+        return function_exists('wp_validate_auth_cookie') && false !== wp_validate_auth_cookie('', 'logged_in');
+    }
+
+    /**
+     * Whether this is a POST answering the challenge.
+     *
+     * @return bool
+     */
+    private function is_challenge_submission(): bool
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Only presence is checked; the signed seed is verified by SilentShield_Challenge.
+        return 'POST' === RequestInput::method() && isset($_POST[SilentShield_Challenge::FIELD_SEED]);
+    }
+
+    /**
+     * Whether a challenge page can be shown in place of this response.
+     *
+     * Only a page view: GET, and a client that asks for HTML. An interstitial
+     * in place of a form submission or an AJAX answer destroys what was sent.
+     *
+     * @return bool
+     */
+    private function can_challenge(): bool
+    {
+        return 'GET' === RequestInput::method() && false !== stripos(RequestInput::accept(), 'text/html');
+    }
+
+    /**
+     * Whether the request is a crawler that proved who it is.
+     *
+     * Only a User-Agent that claims a catalogued crawler is checked, and only
+     * the verdict VERIFIED counts. Forged, unverifiable or unknown is an
+     * ordinary visitor.
+     *
+     * @return bool
+     */
+    private function is_verified_crawler(): bool
+    {
+        if (null === BotVerification::identify(RequestInput::user_agent())) {
+            return false;
+        }
+
+        $gdpr       = Forge12_Security::getInstance()->get_controller(ControllerGDPR::class);
+        $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
+
+        if (!$anonymizer) {
+            return false;
+        }
+
+        return BotVerification::is_verified_crawler_request((string) $anonymizer->get_client_ip());
+    }
+
+    /**
+     * The challenge page, rendered into a string.
+     *
+     * Rendered before anything is sent, so a page that cannot be built leaves
+     * no status code and no half response behind.
+     *
+     * @return string The page, or '' when it could not be built.
+     */
+    private function build_challenge_page(): string
+    {
+        $level = ob_get_level();
+        ob_start();
+
+        try {
+            SilentShield_Challenge::render();
+        } catch (\Throwable $e) {
+            while (ob_get_level() > $level) {
+                ob_end_clean();
+            }
+
+            return '';
+        }
+
+        $page = '';
+        while (ob_get_level() > $level) {
+            $page = (string) ob_get_clean() . $page;
+        }
+
+        return $page;
+    }
+
+    /**
+     * Refuse the request, in the form Extension_Firewall_BotDetect uses.
+     *
+     * @return void
+     */
+    private function block(): void
+    {
+        $this->mark_uncacheable();
+        status_header(403);
+        $this->send_nocache_headers();
+
+        // The same page every other refusal of this plugin shows (the plain wp_die() page gave a refused person nothing to do).
+        BlockPage::render(
+            403,
+            __('Access denied', 'forge12-security'),
+            __('Your access to this website has been restricted.', 'forge12-security'),
+            '',
+            $this->unblock_pointer()
+        );
+    }
+
+    /**
+     * What a refused person can do about it: the code of this block and the page that takes the request.
+     *
+     * Only while the service says it takes requests (signed in the list), and only when both halves of the code are known: the
+     * service's name for this account, from the list, and the visitor's own fingerprint. The fingerprint is a keyed hash of the
+     * network prefix and User-Agent that never leaves this server unless the visitor follows the link; nothing is sent from here.
+     *
+     * @return array{text: string, code: string, url: string, label: string}|array{} Empty when there is nothing to offer.
+     */
+    private function unblock_pointer(): array
+    {
+        try {
+            if (!SilentShield_Feed::unblock_offered()) {
+                return [];
+            }
+
+            $fp = SilentShield_Fingerprint::for_current_request();
+
+            if ('' === $fp) {
+                return [];
+            }
+
+            $code = SilentShield_Feed::account_scope() . '.' . $fp;
+
+            return [
+                'text'  => __('If you are a real person and think this is a mistake, you can ask for the block to be lifted. Please quote this code:', 'forge12-security'),
+                'code'  => $code,
+                'url'   => SilentShield_Links::unblock($code),
+                'label' => __('Ask for the block to be lifted', 'forge12-security'),
+            ];
+        } catch (\Throwable $e) {
+            return [];
+        }
+    }
+
+    /**
+     * Answer with the challenge page and end the request.
+     *
+     * 403, not 200: the page is not the content that was asked for. A crawler
+     * must not index it, a monitor must not report it as the page, and a
+     * cache that ignores the no-cache headers is far less likely to keep a
+     * 403 than a 200.
+     *
+     * @param string $page The rendered page.
+     * @return void
+     */
+    private function challenge(string $page): void
+    {
+        $this->mark_uncacheable();
+        status_header(403);
+        $this->send_nocache_headers();
+        $this->send_header('X-Robots-Tag: noindex, nofollow');
+
+        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built by SilentShield_Challenge::render(), whose partial escapes every value.
+        echo $page;
+
+        $this->terminate();
+    }
+
+    /**
+     * Send the visitor back to the page the solved challenge stood in for.
+     *
+     * 303, so the browser asks for it with GET and the form is not sent again.
+     * Only a path on this site; anything else goes to the front page.
+     *
+     * @return void
+     */
+    private function redirect_back(): void
+    {
+        $uri = RequestInput::uri();
+
+        $target = str_starts_with($uri, '/') && !str_starts_with($uri, '//') && !str_starts_with($uri, '/\\')
+            ? $uri
+            : home_url('/');
+
+        $this->send_nocache_headers();
+        wp_safe_redirect($target, 303);
+
+        $this->terminate();
+    }
+
+    /**
+     * Write what was decided, or what would have been.
+     *
+     * The details carry the first twelve characters of the fingerprint, the
+     * entry and the reason; never the User-Agent or the address. The log row
+     * itself keeps the hashed address, as every other event does.
+     *
+     * @param array $verdict Result of evaluate().
+     * @return void
+     */
+    private function log_verdict(array $verdict): void
+    {
+        $action = $verdict['action'];
+        $would  = $verdict['would'];
+        $label  = '' !== $verdict['fp'] ? $verdict['fp'] : $verdict['reason'];
+        $severity = 'info';
+
+        // Every sentence written out twice: translated for the row, and as the
+        // untranslated template LogText keeps for showing it in another
+        // language later.
+        if (!empty($verdict['downgraded']) && 'skip' === $action) {
+            // A block on the login page that is not a page view (a POST) is
+            // let through, not turned into a challenge: say what happened.
+            $event    = 'silentshield_block_downgraded';
+            $template = 'SilentShield list: challenge skipped, the request is not a page view (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: challenge skipped, the request is not a page view (%s)', 'forge12-security'), $label);
+        } elseif (!empty($verdict['downgraded'])) {
+            $event    = 'silentshield_block_downgraded';
+            $template = 'SilentShield list: block on the login page or wp-admin turned into a challenge (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: block on the login page or wp-admin turned into a challenge (%s)', 'forge12-security'), $label);
+        } elseif ('block' === $action) {
+            $event    = 'silentshield_blocked';
+            $severity = 'warning';
+            $template = 'SilentShield list: request blocked (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: request blocked (%s)', 'forge12-security'), $label);
+        } elseif ('challenge' === $action) {
+            $event    = 'silentshield_challenged';
+            $template = 'SilentShield list: challenge shown (%s)';
+            /* translators: %s: first characters of the request fingerprint, or why the page is shown */
+            $message  = sprintf(__('SilentShield list: challenge shown (%s)', 'forge12-security'), $label);
+        } elseif ('skip' === $action) {
+            $event    = 'silentshield_skipped';
+            $template = 'SilentShield list: challenge skipped, the request is not a page view (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: challenge skipped, the request is not a page view (%s)', 'forge12-security'), $label);
+        } elseif ('none' === $action && 'block' === $would) {
+            $event    = 'silentshield_would_block';
+            $template = 'SilentShield list: request would have been blocked (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: request would have been blocked (%s)', 'forge12-security'), $label);
+        } elseif ('none' === $action && 'challenge' === $would) {
+            $event    = 'silentshield_would_challenge';
+            $template = 'SilentShield list: request would have been challenged (%s)';
+            /* translators: %s: first characters of the request fingerprint */
+            $message  = sprintf(__('SilentShield list: request would have been challenged (%s)', 'forge12-security'), $label);
+        } else {
+            return;
+        }
+
+        do_action('forge12_security/log', $event, $message, $severity, [
+            LogText::KEY      => LogText::of($template, [$label]),
+            'fp'              => $verdict['fp'],
+            'level'           => $verdict['level'],
+            'conf'            => $verdict['conf'],
+            'reason'          => $verdict['reason'],
+            'action'          => $action,
+            'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', self::COALESCE_WINDOW, $event),
+        ]);
+    }
+
+    /**
+     * A verdict that lets the request through.
+     *
+     * @param string $reason Why.
+     * @param string $fp     Fingerprint, when one was built.
+     * @return array
+     */
+    private function pass(string $reason, string $fp = ''): array
+    {
+        return [
+            'action' => 'none',
+            'would'  => null,
+            'reason' => $reason,
+            'fp'     => '' !== $fp ? substr($fp, 0, 12) : '',
+            'level'      => '',
+            'conf'       => '',
+            'downgraded' => false,
+        ];
+    }
+}

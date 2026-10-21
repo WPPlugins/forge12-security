@@ -4682,3 +4682,464 @@
         text-decoration: underline;
     }
 }
+
+// ── SilentShield page ───────────────────────────────────────────────────────
+//
+// An overview in the style of an analytics tool: figure tiles with a trend line,
+// a smooth area chart, a ring, thin bars. The grids have fixed column counts and
+// step down from four to two to one column (or from three to one) so a row never
+// ends with a single tile on its own.
+
+.f12-ss {
+    --ss-border: hsl(220 16% 90%);
+    --ss-soft: hsl(220 20% 97%);
+    --ss-muted: hsl(215 14% 42%);
+    --ss-faint: hsl(215 14% 56%);
+    --ss-strong: hsl(222 24% 14%);
+
+    container-type: inline-size;
+    container-name: ss;
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    font-feature-settings: 'tnum' 1;
+
+    h1, h2, h3, p { margin: 0; }
+    h2 { font-size: 15px; font-weight: 600; }
+    h3 { font-size: 15px; font-weight: 600; }
+}
+
+.f12-ss-muted { color: var(--ss-muted); }
+.f12-ss-note { text-align: center; font-size: 13px; }
+
+// The key fields take the whole column; the admin's own form styles cap them.
+.f12-ss .f12-form-group input[type='password'],
+.f12-ss .f12-form-group input[type='text'] {
+    width: 100%;
+    max-width: none;
+    box-sizing: border-box;
+}
+.f12-ss-grow { flex: 1 1 auto; }
+.f12-ss-center { text-align: center; display: flex; flex-direction: column; align-items: center; }
+.f12-ss-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex: 0 0 8px; }
+
+.f12-ss-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+
+    h1 { font-size: 26px; font-weight: 700; letter-spacing: -0.02em; }
+}
+
+.f12-ss-range {
+    background: #fff;
+    border: 1px solid hsl(220 16% 84%);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.f12-ss-badge {
+    font-size: 12px;
+    font-weight: 600;
+    padding: 3px 10px;
+    border-radius: 999px;
+
+    &--ok { background: hsl(142 55% 92%); color: hsl(142 72% 25%); }
+    &--warn { background: hsl(38 100% 90%); color: hsl(32 90% 30%); }
+    &--idle { background: hsl(220 18% 93%); color: hsl(222 16% 34%); }
+    &--self { align-self: flex-start; }
+}
+
+.f12-ss-card {
+    background: #fff;
+    border: 1px solid var(--ss-border);
+    border-radius: 12px;
+    padding: 20px 22px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    min-width: 0;
+}
+
+.f12-ss-big { padding: 24px 26px; }
+
+.f12-ss-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 6px 16px;
+
+    h2 { flex: 0 1 auto; }
+}
+
+.f12-ss-chip {
+    display: inline-block;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 2px 7px;
+    border-radius: 6px;
+    line-height: 1.4;
+
+    &--ok { background: hsl(142 55% 92%); color: hsl(142 72% 25%); }
+    &--warn { background: hsl(38 100% 90%); color: hsl(32 90% 30%); }
+    &--danger { background: hsl(0 85% 94%); color: hsl(0 70% 38%); }
+    &--info { background: hsl(222 80% 94%); color: hsl(222 60% 34%); }
+    &--flat { background: hsl(220 18% 93%); color: hsl(215 14% 40%); }
+    &--lg { font-size: 13px; padding: 6px 14px; border-radius: 999px; font-weight: 600; }
+}
+
+// Figure tiles ----------------------------------------------------------------
+
+.f12-ss-kpis {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.f12-ss-figure {
+    gap: 2px;
+    padding: 16px 18px 12px;
+    overflow: hidden;
+
+    &__label { font-size: 12px; font-weight: 600; color: var(--ss-muted); }
+    &__row { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+    &__value { font-size: 28px; font-weight: 700; letter-spacing: -0.03em; line-height: 1.1; }
+    &__note { font-size: 12px; color: var(--ss-faint); }
+}
+
+.f12-ss-spark { display: block; margin-top: 6px; }
+
+// Charts ----------------------------------------------------------------------
+
+.f12-ss-duo {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+    gap: 16px;
+}
+
+.f12-ss-trio {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+}
+
+.f12-ss-chart { display: block; height: auto; }
+
+.f12-ss-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+
+    &__item {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 600;
+        background: hsl(220 22% 95%);
+        border-radius: 999px;
+        padding: 3px 10px;
+    }
+}
+
+.f12-ss-donutlist {
+    display: flex;
+    flex-direction: column;
+
+    &__row {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-size: 13px;
+        padding: 6px 0;
+        border-top: 1px solid hsl(220 20% 95%);
+    }
+
+    &__pct { width: 42px; text-align: right; }
+}
+
+.f12-ss-bars {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+
+    &__row { display: flex; flex-direction: column; gap: 5px; }
+    &__head { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; }
+    &__track { height: 6px; border-radius: 999px; background: hsl(220 22% 95%); overflow: hidden; }
+    &__fill { height: 100%; border-radius: 999px; }
+}
+
+.f12-ss-columns {
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    height: 92px;
+    border-bottom: 1px solid var(--ss-border);
+
+    &__bar { flex: 1 1 0; min-width: 0; border-radius: 4px 4px 0 0; }
+}
+
+.f12-ss-axis {
+    display: flex;
+    justify-content: space-between;
+    font-size: 11px;
+    color: var(--ss-faint);
+    margin-top: -8px;
+}
+
+.f12-ss-listrow { display: flex; align-items: center; gap: 18px; }
+.f12-ss-listinfo { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+
+.f12-ss-split {
+    display: flex;
+    height: 8px;
+    gap: 2px;
+
+    span { border-radius: 999px; }
+
+    &__legend { display: flex; justify-content: space-between; font-size: 12px; color: var(--ss-muted); margin-top: 7px; }
+}
+
+// Settings --------------------------------------------------------------------
+
+// One line under a key field: is it accepted, is it used, what to do next.
+.f12-ss-keystatus {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin-top: 8px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    font-size: 13px;
+    background: hsl(220 22% 96%);
+    color: hsl(222 16% 30%);
+
+    .f12-ss-dot { margin-top: 6px; background: hsl(215 14% 62%); }
+
+    &--ok { background: hsl(142 55% 94%); color: hsl(142 72% 22%); .f12-ss-dot { background: hsl(142 66% 40%); } }
+    &--warn { background: hsl(38 100% 93%); color: hsl(32 90% 26%); .f12-ss-dot { background: hsl(38 92% 50%); } }
+    &--bad { background: hsl(0 85% 95%); color: hsl(0 70% 34%); .f12-ss-dot { background: hsl(0 72% 51%); } }
+}
+
+.f12-ss-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; }
+.f12-ss-notice { display: flex; gap: 12px; align-items: flex-start; }
+.f12-ss-links { font-size: 13px; margin-top: 8px; }
+.f12-ss-keyfield { margin-top: 22px; padding-top: 20px; border-top: 1px solid hsl(220 20% 95%); }
+
+.f12-ss-parts { gap: 0; padding-bottom: 6px; }
+.f12-ss-parts h2 { margin-bottom: 4px; }
+
+.f12-ss-part {
+    padding: 18px 0;
+    border-top: 1px solid hsl(220 20% 95%);
+
+    &__row { display: flex; align-items: flex-start; gap: 16px; }
+    &__text { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+    &__sent { margin-top: 4px; font-size: 13px; color: var(--ss-muted); }
+    &__need { margin-top: 4px; font-size: 12px; font-weight: 600; color: hsl(32 90% 30%); }
+}
+
+.f12-ss-mode {
+    margin-top: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+
+    &__label { font-size: 13px; font-weight: 600; }
+    &__note { font-size: 13px; color: hsl(32 90% 30%); flex: 1 1 320px; }
+}
+
+.f12-ss-segment {
+    display: inline-flex;
+    background: hsl(220 22% 95%);
+    border-radius: 9px;
+    padding: 3px;
+
+    button {
+        border: 0;
+        background: transparent;
+        padding: 6px 14px;
+        border-radius: 7px;
+        font: inherit;
+        font-size: 13px;
+        font-weight: 600;
+        color: var(--ss-muted);
+        cursor: pointer;
+
+        &.is-active { background: #fff; color: var(--ss-strong); box-shadow: 0 1px 2px hsl(220 30% 25% / 0.12); }
+    }
+}
+
+.f12-ss-event {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 16px;
+    padding: 10px 0;
+    border-top: 1px solid hsl(220 20% 95%);
+
+    &__time { flex: 0 0 140px; color: var(--ss-faint); font-size: 13px; }
+    &__text { flex: 1 1 300px; }
+}
+
+// Before a key is set ---------------------------------------------------------
+
+.f12-ss .f12-ss-h2 { font-size: 20px; font-weight: 700; letter-spacing: -0.01em; margin: 12px 0 16px; padding: 0 4px; }
+
+.f12-ss-hero {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 32px;
+    align-items: center;
+    padding: 36px;
+    border-radius: 16px;
+
+    &__copy { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    h2 { font-size: 30px; line-height: 1.15; font-weight: 700; letter-spacing: -0.025em; }
+    p { font-size: 15px; color: hsl(222 14% 30%); }
+}
+
+.f12-ss-cta { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+
+.f12-ss-example {
+    position: relative;
+    min-width: 0;
+    background: var(--ss-soft);
+    border: 1px solid var(--ss-border);
+    border-radius: 14px;
+    padding: 18px 20px 14px;
+
+    &__tag {
+        position: absolute;
+        top: 12px;
+        right: 14px;
+        background: var(--ss-strong);
+        color: #fff;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 999px;
+    }
+}
+
+.f12-ss-trio-numbers {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+    margin-top: 6px;
+
+    strong { display: block; font-size: 24px; letter-spacing: -0.02em; }
+    span { font-size: 12px; color: var(--ss-faint); }
+}
+
+.f12-ss-grid {
+    display: grid;
+    gap: 16px;
+
+    &--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+.f12-ss-reason {
+    gap: 10px;
+    p { color: var(--ss-muted); font-size: 14px; }
+}
+
+.f12-ss-icon {
+    width: 38px;
+    height: 38px;
+    border-radius: 10px;
+    background: hsl(142 55% 92%);
+    color: hsl(142 72% 27%);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.f12-ss-flow {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+
+    &__cell { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
+    &__box { flex: 1 1 auto; min-width: 0; border: 1px solid var(--ss-border); border-radius: 12px; padding: 14px 16px; }
+    &__box--plain { background: var(--ss-soft); }
+    &__box--own { background: hsl(142 55% 94%); border-color: hsl(142 40% 80%); }
+    &__box--service { background: hsl(222 80% 96%); border-color: hsl(222 60% 88%); }
+    &__where { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--ss-muted); }
+    &__title { font-weight: 600; margin-top: 3px; }
+    &__text { font-size: 13px; color: var(--ss-muted); margin-top: 2px; }
+    &__arrow { display: flex; align-items: center; color: hsl(215 14% 62%); }
+}
+
+.f12-ss-outcomes {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-top: 18px;
+    padding-top: 16px;
+    border-top: 1px dashed hsl(220 16% 86%);
+}
+
+.f12-ss-pv {
+    display: grid;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 16px;
+}
+
+.f12-ss-subcard {
+    min-width: 0;
+    background: var(--ss-soft);
+    border: 1px solid hsl(220 18% 92%);
+    border-radius: 12px;
+    padding: 18px 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.f12-ss-step {
+    display: flex;
+    gap: 14px;
+    min-width: 0;
+
+    &__n {
+        flex: 0 0 32px;
+        height: 32px;
+        border-radius: 50%;
+        background: var(--f12-primary);
+        color: #fff;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+    }
+}
+
+.f12-ss-faq { gap: 4px; padding: 20px 22px; }
+
+// The page measures its own width, not the window's: inside the WordPress admin
+// the plugin's menu and the admin menu take 400px, so a window breakpoint says
+// little about the room the charts really have.
+@container ss (max-width: 940px) {
+    .f12-ss-duo,
+    .f12-ss-trio,
+    .f12-ss-pv,
+    .f12-ss-hero { grid-template-columns: minmax(0, 1fr); }
+    .f12-ss-grid--3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .f12-ss-flow { grid-template-columns: minmax(0, 1fr); }
+    .f12-ss-flow__arrow { display: none; }
+}
+
+@container ss (max-width: 760px) {
+    .f12-ss-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+@container ss (max-width: 560px) {
+    .f12-ss-kpis,
+    .f12-ss-grid--3 { grid-template-columns: minmax(0, 1fr); }
+}

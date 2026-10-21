@@ -22,6 +22,7 @@ require_once __DIR__ . '/Extension_Firewall_BotDetect.php';
 require_once __DIR__ . '/Extension_Firewall_AIBots.php';
 require_once __DIR__ . '/Extension_Firewall_Egress.php';
 require_once __DIR__ . '/Extension_Firewall_Shield.php';
+require_once __DIR__ . '/Extension_Firewall_SilentShieldGate.php';
 
 /**
  * Firewall controller that manages IP blocking, WAF rules, rate limiting, bot
@@ -40,6 +41,9 @@ class ControllerFirewall extends BaseController
     protected function on_init(): void
     {
         $this->extensions['ip_block'] = new Extension_Firewall_IPBlock($this);
+        // Acts on the SilentShield reputation list, on plugins_loaded priority
+        // 2, ahead of the WAF. Does nothing unless the list is switched on.
+        $this->extensions['silentshield_gate'] = new Extension_Firewall_SilentShieldGate($this);
         $this->extensions['waf'] = new Extension_Firewall_WAF($this);
         $this->extensions['rate_limit'] = new Extension_Firewall_RateLimit($this);
         $this->extensions['bot_detect'] = new Extension_Firewall_BotDetect($this);

@@ -6,7 +6,7 @@ import { ProBadge } from './ProBadge';
 import {
     LayoutDashboard, Shield, Zap, KeyRound, Lock,
     ScanSearch, Activity, ScrollText, Bot, FolderMinus,
-    Settings, Key, FileText,
+    Settings, Key, FileText, Fingerprint,
 } from 'lucide-react';
 
 const ICON_SIZE = 18;
@@ -17,6 +17,7 @@ const iconMap = {
     [ROUTES.DDOS]: Zap,
     [ROUTES.TWO_FACTOR]: KeyRound,
     [ROUTES.HARDENING]: Lock,
+    [ROUTES.SILENTSHIELD]: Fingerprint,
     [ROUTES.SCANNER]: ScanSearch,
     [ROUTES.EXCLUSIONS]: FolderMinus,
     [ROUTES.LIVE_TRAFFIC]: Activity,
@@ -37,6 +38,7 @@ const Sidebar = () => {
         { path: ROUTES.DDOS, label: __('DDoS Protection', 'forge12-security') },
         { path: ROUTES.TWO_FACTOR, label: __('Two-Factor Auth', 'forge12-security') },
         { path: ROUTES.HARDENING, label: __('Hardening', 'forge12-security') },
+        { path: ROUTES.SILENTSHIELD, label: __('SilentShield', 'forge12-security') },
         { path: ROUTES.SCANNER, label: __('Scanner', 'forge12-security') },
         { path: ROUTES.EXCLUSIONS, label: __('Excluded Paths', 'forge12-security') },
         { path: ROUTES.LIVE_TRAFFIC, label: __('Live Traffic', 'forge12-security') },

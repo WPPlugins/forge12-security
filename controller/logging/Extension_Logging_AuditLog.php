@@ -68,6 +68,15 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
         'settings_changed', 'module_toggled',
         'license_activated', 'license_deactivated',
         'audit_log_disabled',
+        // SilentShield gate and feed: what was acted on or refused. The
+        // would_* and skipped events are observation, written once per request,
+        // and stay in the security log only.
+        'silentshield_blocked', 'silentshield_challenged', 'silentshield_block_downgraded',
+        'silentshield_feed_refused',
+        // What the plugin sent to, or fetched from, the service: written so an
+        // operator can read what left the site and when.
+        'silentshield_signals_sent', 'silentshield_signals_failed', 'silentshield_feed_updated',
+        'silentshield_pepper_fetched', 'silentshield_service_paused', 'silentshield_exchange',
     ];
 
     /**

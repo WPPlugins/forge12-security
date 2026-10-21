@@ -22,6 +22,8 @@ require_once __DIR__ . '/Extension_Hardening_Content.php';
 require_once __DIR__ . '/Extension_Hardening_CommentSpam.php';
 require_once __DIR__ . '/Extension_Hardening_StrongPasswords.php';
 require_once __DIR__ . '/Extension_Hardening_SilentShield.php';
+require_once __DIR__ . '/Extension_Hardening_SilentShieldSignals.php';
+require_once __DIR__ . '/Extension_Hardening_SilentShieldFeed.php';
 require_once __DIR__ . '/Extension_Hardening_HIBP.php';
 require_once __DIR__ . '/Extension_Hardening_LoginURL.php';
 
@@ -54,6 +56,8 @@ class ControllerHardening extends BaseController
         $this->extensions['comment_spam'] = new Extension_Hardening_CommentSpam($this);
         $this->extensions['strong_passwords'] = new Extension_Hardening_StrongPasswords($this);
         $this->extensions['silentshield'] = new Extension_Hardening_SilentShield($this);
+        $this->extensions['silentshield_signals'] = new Extension_Hardening_SilentShieldSignals($this);
+        $this->extensions['silentshield_feed'] = new Extension_Hardening_SilentShieldFeed($this);
         $this->extensions['hibp'] = new Extension_Hardening_HIBP($this);
         $this->extensions['login_url'] = new Extension_Hardening_LoginURL($this);
 

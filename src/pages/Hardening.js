@@ -1,12 +1,11 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from '@wordpress/element';
 import { __, sprintf } from '@wordpress/i18n';
 import { Link } from 'react-router-dom';
-import { Shield, Check, AlertTriangle, ExternalLink, Eye } from 'lucide-react';
+import { Shield, Check, AlertTriangle, Eye } from 'lucide-react';
 import Card from '../components/Card';
 import Toggle from '../components/Toggle';
 import SecurityAudit from '../components/SecurityAudit';
 import useSettings from '../hooks/useSettings';
-import useApi from '../hooks/useApi';
 import { showToast } from '../components/Toast';
 import { getSection } from '../utils/extensions';
 import { ROUTES } from '../utils/constants';
@@ -139,7 +138,6 @@ const RestApiRow = ({ settings, onChange }) => {
 
 const Hardening = () => {
     const { settings, saveSettings, toggleModule } = useSettings();
-    const { post } = useApi();
     const debouncedSave = useDebouncedSave(saveSettings);
 
     const moduleOn = !!settings.module_hardening;
@@ -154,29 +152,6 @@ const Hardening = () => {
     ).replace(/\/*$/, '/');
 
     const [localValues, setLocalValues] = useState({});
-    const [testing, setTesting] = useState(false);
-    const [testResult, setTestResult] = useState(null);
-
-    // Checks the key as it stands in the field rather than as stored, so it can
-    // be checked before the debounced save has caught up. A field still showing
-    // the mask that stands in for a saved secret is sent as empty, because the
-    // mask is not the key — the server then checks the stored one.
-    const SECRET_MASK = '••••••••';
-
-    const testKey = async () => {
-        setTesting(true);
-        setTestResult(null);
-        try {
-            const typed = localValues.hardening_silentshield_api_key ?? '';
-            setTestResult(await post('/hardening/silentshield/test', {
-                key: typed === SECRET_MASK ? '' : typed,
-            }));
-        } catch (e) {
-            setTestResult({ ok: false, message: __('The check could not be run.', 'forge12-security') });
-        } finally {
-            setTesting(false);
-        }
-    };
 
     useEffect(() => {
         setLocalValues((prev) => ({
@@ -185,13 +160,11 @@ const Hardening = () => {
             hardening_csp_header: prev.hardening_csp_header ?? settings.hardening_csp_header ?? '',
             hardening_custom_login_slug: prev.hardening_custom_login_slug ?? settings.hardening_custom_login_slug ?? '',
             hardening_password_min_length: prev.hardening_password_min_length ?? settings.hardening_password_min_length ?? 12,
-            hardening_silentshield_api_key: prev.hardening_silentshield_api_key ?? settings.hardening_silentshield_api_key ?? '',
         }));
     }, [
         settings.hardening_revisions_count, settings.hardening_session_hours,
         settings.hardening_csp_header, settings.hardening_custom_login_slug,
         settings.hardening_password_min_length,
-        settings.hardening_silentshield_api_key,
     ]);
 
     const handleToggle = async (key, value) => {
@@ -381,60 +354,11 @@ const Hardening = () => {
                         description={__('Tells a person filling in the login form from a script doing it', 'forge12-security')}
                     />
                 </div>
-                {!!settings.hardening_silentshield_enabled && (
-                    <div className="f12-hardening-expand">
-                        <div className="f12-form-group">
-                            <label>{__('API Key', 'forge12-security')}</label>
-                            <input
-                                type="password"
-                                value={localValues.hardening_silentshield_api_key ?? ''}
-                                onChange={(e) => handleInput('hardening_silentshield_api_key', e.target.value)}
-                                placeholder="ss_..."
-                            />
-                            <small>
-                                {__('Without a key nothing is checked and every login proceeds as before. The check runs on the login, registration and password reset forms only, never on the pages your visitors read.', 'forge12-security')}
-                                {' '}
-                                <a href="https://silentshield.io" target="_blank" rel="noopener noreferrer">
-                                    {__('Get a key at silentshield.io', 'forge12-security')} <ExternalLink size={11} />
-                                </a>
-                            </small>
-                        </div>
-
-                        {/* A wrong key produces no error anywhere — the check fails
-                            open, so logins simply carry on unprotected. Silence is
-                            the worst report a security feature can give, so there
-                            has to be a way to ask. */}
-                        <div className="f12-btn-group" style={{ marginTop: 10 }}>
-                            {/* Not disabled on an empty field. The stored key is
-                                masked before it reaches the browser, so an empty
-                                input does not mean there is no key — and gating
-                                on it would leave anybody who already saved one
-                                unable to check it without typing it again. The
-                                endpoint falls back to the stored key and says so
-                                when there is none. */}
-                            <button
-                                className="f12-btn f12-btn--small"
-                                disabled={testing}
-                                onClick={testKey}
-                            >
-                                {testing ? __('Checking…', 'forge12-security') : __('Check key', 'forge12-security')}
-                            </button>
-                        </div>
-
-                        {testResult && (
-                            <div
-                                className={`f12-notice${testResult.ok ? '' : ' f12-notice--warning'}`}
-                                style={{ marginTop: 10 }}
-                            >
-                                {testResult.message}
-                            </div>
-                        )}
-
-                        <p className="f12-text-secondary" style={{ fontSize: 12, marginTop: 10 }}>
-                            {__('If the service cannot be reached, the login is allowed through rather than refused. Being locked out of your own site is the worse of the two failures, so that is the side this errs on.', 'forge12-security')}
-                        </p>
-                    </div>
-                )}
+                <p className="f12-text-secondary" style={{ fontSize: 12, margin: '8px 0 0' }}>
+                    {__('Keys, bot hints, the reputation list and what has happened since are on the SilentShield page.', 'forge12-security')}
+                    {' '}
+                    <Link to={ROUTES.SILENTSHIELD}>{__('Open SilentShield', 'forge12-security')}</Link>
+                </p>
             </Card>
 
             {/* Password Policy */}

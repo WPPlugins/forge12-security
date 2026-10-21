@@ -87,7 +87,7 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
      * @return string The slug, or an empty string when it is unusable.
      * @since  3.5.0
      */
-    private function normalize_slug(string $raw): string
+    public static function normalize_slug(string $raw): string
     {
         $slug = sanitize_title(trim($raw, "/ \t\n\r\0\x0B"));
 

@@ -184,6 +184,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
         $traffic_hours = (int) ($s['live_traffic_retention'] ?? 24);
         $bot_days = (int) ($s['ai_bots_retention_days'] ?? 90);
         $audit_days = $this->audit_retention_days();
+        $silentshield_on = !empty($s['hardening_silentshield_enabled']) && !empty($s['hardening_silentshield_api_key']);
 
         $stores = [
             [
@@ -274,6 +275,24 @@ class Extension_REST_Privacy extends BaseControllerComponent
                     $bot_days
                 ),
                 'schedule'  => __('A daily scheduled task removes anything older.', 'forge12-security'),
+            ],
+            [
+                // A cookie, not a table. Listed all the same: the page is a
+                // list of what this plugin leaves on a visitor's device.
+                'id'        => 'silentshield_pass_cookie',
+                'label'     => __('Challenge pass cookie', 'forge12-security'),
+                'table'     => 'cookie: f12sec_ss_pass',
+                'active'    => $silentshield_on
+                    && !empty($s['hardening_silentshield_use_feed'])
+                    && 'enforce' === ($s['hardening_silentshield_feed_mode'] ?? 'log'),
+                'personal'  => true,
+                'purpose'   => __('Remembering for a short time that a visitor has solved the check shown to requests the reputation list marks, so the check is not repeated on every page. Strictly necessary for that check; without it the visitor would be shown it again on every request.', 'forge12-security'),
+                'fields'    => [
+                    __('A signed expiry time and nothing else. The cookie carries no identifier, no address and no value that could single out a visitor.', 'forge12-security'),
+                    __('Set only after a visitor has solved the check, and only while the reputation list is in enforce mode. It is never set in log mode.', 'forge12-security'),
+                ],
+                'retention' => __('Valid for 30 minutes. It expires on its own; nothing is stored on the server.', 'forge12-security'),
+                'schedule'  => __('No scheduled task: the browser discards it when it expires.', 'forge12-security'),
             ],
             [
                 'id'        => 'two_factor',
@@ -600,6 +619,23 @@ class Extension_REST_Privacy extends BaseControllerComponent
                     : __('Loaded into the browser of whoever opens the login screen, so the service receives their IP address directly. This installation is pointed at the non-European endpoint, which sits behind Cloudflare — that means Cloudflare terminates the connection and sees those addresses too, and your privacy policy has to account for it. The European endpoint (api-eu.silentshield.io) is served directly from Germany without a content delivery network; unless you have a reason to be on this one, that is the one to use.', 'forge12-security'),
             ],
             [
+                'id'            => 'silentshield_signals',
+                'label'         => __('SilentShield signals and reputation list', 'forge12-security'),
+                'host'          => $silentshield_host,
+                'active'        => !empty($s['hardening_silentshield_enabled'])
+                    && !empty($s['hardening_silentshield_api_key'])
+                    && (!empty($s['hardening_silentshield_report_bots'])
+                        || !empty($s['hardening_silentshield_report_humans'])
+                        || !empty($s['hardening_silentshield_use_feed'])),
+                'personal_data' => true,
+                'browser_side'  => false,
+                'third_country' => !$silentshield_eu,
+                // Said as plainly as the entry above. A keyed hash is not a
+                // clear-text address, but it is not nothing either, and this
+                // page does not get to decide that for the operator.
+                'data'          => __('Sent from your server, not from the visitor\'s browser. A report is made when the firewall blocked a request, the rate limiter throttled it, a honeypot caught it, or its claim to be a known crawler failed verification. These signals can be wrong: a legitimate visitor can trip them and is then reported as well. Per report: a keyed hash of the IP address prefix and the User-Agent, a reason code and the time rounded to the hour; for crawlers that proved who they are, their name. No IP address and no User-Agent in clear text. The key is issued per account by SilentShield and rotates, so the hashes cannot be compared between accounts. SilentShield knows the key and can recompute the hash for any address and User-Agent it wants to test, so the hash is pseudonymous to the provider, not anonymous, and can still count as personal data. Purpose: bot defence for this account. Lawful basis: your legitimate interest in security (Art. 6(1)(f) GDPR), which you have to assess yourself. A separate switch sends two coarse features of logins the service judged to be human, without any identifier: the browser family (chrome, firefox, safari, edge, opera or other) and the main language of the browser (for example de). Neither the address, the User-Agent nor a hash is sent with them. The reputation list the service returns is matched on your server; nothing about your visitors is sent for that lookup.', 'forge12-security'),
+            ],
+            [
                 'id'            => 'hibp',
                 'label'         => __('Have I Been Pwned password check', 'forge12-security'),
                 'host'          => 'api.pwnedpasswords.com',
@@ -824,6 +860,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'live_traffic' => sprintf('Zugriffsanzeige (IP-Adresse, aufgerufene Adresse, Browserkennung, Herkunftsseite, ggf. Benutzerkennung, Land): automatische Löschung nach %d Stunden.', $traffic_hours),
                 'rate_limits'  => 'Anfragebegrenzung (IP-Adresse als Hashwert, Zähler): wird mit Ablauf des jeweiligen Zeitfensters verworfen, eine darüber hinausgehende Speicherung findet nicht statt.',
                 'ai_bots'      => sprintf('Statistik zu KI-Crawlern (Name des Crawlers, Anzahl der Zugriffe): automatische Löschung nach %d Tagen; IP-Adressen werden hierbei nicht gespeichert.', $bot_days),
+                'silentshield_pass_cookie' => 'Cookie f12sec_ss_pass (Prüfbescheinigung der Besucherprüfung): enthält nur eine signierte Ablaufzeit und keine Kennung, ist für die Durchführung der Prüfung technisch erforderlich und läuft nach 30 Minuten ab; es wird nur im Durchsetzungsmodus nach gelöster Prüfung gesetzt.',
                 'two_factor'   => 'Zwei-Faktor-Authentifizierung (Benutzerkennung, verschlüsseltes Geheimnis): Speicherung für die Dauer der Aktivierung durch die betroffene Person; Löschung bei Deaktivierung oder Löschung des Benutzerkontos.',
                 'waf_learning' => 'Lernmodus der Firewall (Stichproben aus Anfragen, die von Besuchern übermittelte Eingaben enthalten können): keine automatische Löschung; die Daten werden mit Beendigung des Lernmodus verworfen.',
                 'scanner'      => 'Scan-Ergebnisse (Dateipfade, Prüfsummen, Befunde zu eigenen Inhalten): keine Besucherdaten.',
@@ -840,6 +877,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
             'live_traffic' => sprintf('Request view (IP address, requested URL, browser identification, referring page, user ID where applicable, country): deleted automatically after %d hours.', $traffic_hours),
             'rate_limits'  => 'Rate limiting (IP address as a hash, counter): discarded once the time window has passed; nothing is retained beyond it.',
             'ai_bots'      => sprintf('AI crawler statistics (crawler name, number of requests): deleted automatically after %d days; no IP address is stored.', $bot_days),
+            'silentshield_pass_cookie' => 'Cookie f12sec_ss_pass (proof the visitor check was solved): holds only a signed expiry time and no identifier, is technically necessary for the check to work and expires after 30 minutes; it is set only in enforce mode and only after the check has been solved.',
             'two_factor'   => 'Two-factor authentication (user ID, encrypted secret): kept for as long as the user has it switched on; removed when they disable it or the account is deleted.',
             'waf_learning' => 'Firewall learning mode (samples from requests, which can contain input submitted by visitors): no automatic deletion; the samples are discarded when learning mode is ended.',
             'scanner'      => 'Scan results (file paths, checksums, findings about the site\'s own content): no visitor data.',
@@ -893,6 +931,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
         if ('de' === $lang) {
             return array_merge($lines, [
                 'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, Serverstandort Deutschland): Der Anmeldebereich ist durch eine Verhaltensprüfung geschützt. Dabei wird ein Skript des Anbieters im Browser geladen und die IP-Adresse an den Anbieter übermittelt. Die Prüfung erfolgt ausschließlich auf den Formularen für Anmeldung, Registrierung und Passwort-Zurücksetzung.',
+                'silentshield_signals' => 'SilentShield, Meldung auffälliger Zugriffe und Abruf einer Reputationsliste (Forge12 Interactive GmbH, Serverstandort Deutschland): Unser Server meldet eine Anfrage, wenn die Firewall sie blockiert hat, die Anfragebegrenzung sie gebremst hat, ein Honeypot sie erfasst hat oder ihre Angabe, ein bekannter Crawler zu sein, die Überprüfung nicht bestanden hat. Diese Signale können falsch sein; auch ein rechtmäßiger Besucher kann dadurch gemeldet werden. Übermittelt werden ein Hashwert aus Netzabschnitt der IP-Adresse und Browserkennung, ein Grundcode und die auf die Stunde gerundete Zeit, bei Crawlern, die ihre Herkunft bestätigt haben, deren Name; keine IP-Adresse im Klartext und keine Browserkennung im Klartext. Der Schlüssel (Pepper) wird vom Anbieter je Konto vergeben und wechselt, die Hashwerte lassen sich daher nicht zwischen Konten vergleichen; der Anbieter kennt den Schlüssel und kann den Hashwert für jede Adresse und Browserkennung, die er prüfen will, selbst berechnen. Der Hashwert ist für den Anbieter daher pseudonym, nicht anonym, und kann ein personenbezogenes Datum sein. Zweck: Abwehr von Bots auf dieser Website; Rechtsgrundlage: unser berechtigtes Interesse an Sicherheit (Art. 6 Abs. 1 lit. f DSGVO). Ein getrennter Schalter übermittelt zwei grobe Merkmale von Anmeldungen, die der Dienst als menschlich beurteilt hat, ohne jede Kennung: die Browserfamilie (chrome, firefox, safari, edge, opera oder other) und die Hauptsprache des Browsers (zum Beispiel de); weder die Adresse noch die Browserkennung noch ein Hashwert werden mitgesendet. Die Übermittlung erfolgt vom Server, nicht aus dem Browser des Besuchers. Die zurückgelieferte Liste wird auf unserem Server abgeglichen; für den Abruf werden keine Besucherdaten übermittelt.',
                 'hibp'          => 'Have I Been Pwned (Passwortprüfung): übermittelt werden ausschließlich die ersten fünf Zeichen eines Hashwerts des Passworts; ein Rückschluss auf das Passwort oder die Person ist ausgeschlossen.',
                 'vulnerability' => 'Abfrage einer Schwachstellendatenbank: übermittelt werden ausschließlich Namen und Versionsnummern der installierten Erweiterungen, keine Besucherdaten.',
                 'licence'       => 'Lizenz- und Aktualisierungsprüfung beim Hersteller: übermittelt werden die Adresse dieser Website und ggf. der Lizenzschlüssel, keine Besucherdaten.',
@@ -907,6 +946,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
 
         return array_merge($lines, [
             'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, servers in Germany): the login area is protected by a behaviour check. A script from the provider is loaded in the browser and the IP address is transmitted to them. The check runs on the login, registration and password reset forms only.',
+            'silentshield_signals' => 'SilentShield, reporting of suspicious requests and retrieval of a reputation list (Forge12 Interactive GmbH, servers in Germany): our server reports a request when the firewall blocked it, the rate limiter throttled it, a honeypot caught it, or its claim to be a known crawler failed verification. These signals can be wrong, so a legitimate visitor can be reported as well. Sent are a keyed hash of the IP address prefix and the User-Agent, a reason code and the time rounded to the hour, and for crawlers that proved who they are, their name; no IP address in clear text and no User-Agent in clear text. The key (pepper) is issued per account by the provider and rotates, so the hashes cannot be compared between accounts; the provider knows the key and can recompute the hash for any address and User-Agent it wants to test, so the hash is pseudonymous to the provider, not anonymous, and can still be personal data. Purpose: bot defence for this website; legal basis: our legitimate interest in security (Art. 6(1)(f) GDPR). A separate switch sends two coarse features of logins the service judged to be human, without any identifier: the browser family (chrome, firefox, safari, edge, opera or other) and the main language of the browser (for example de); neither the address, the User-Agent nor a hash is sent with them. The transfer is made by the server, not from the visitor\'s browser. The list that comes back is matched on our server; no visitor data is sent for the retrieval.',
             'hibp'          => 'Have I Been Pwned (password check): only the first five characters of a hash of the password are sent; neither the password nor the person can be derived from it.',
             'vulnerability' => 'Vulnerability database lookup: only the names and version numbers of installed extensions are sent, no visitor data.',
             'licence'       => 'Licence and update check with the vendor: the address of this website and, where applicable, the licence key; no visitor data.',

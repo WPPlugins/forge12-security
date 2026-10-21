@@ -68,6 +68,10 @@ const AUDIT_EVENT_TYPES = [
     'settings_changed', 'module_toggled',
     'license_activated', 'license_deactivated',
     'audit_log_disabled',
+    'silentshield_blocked', 'silentshield_challenged', 'silentshield_block_downgraded',
+    'silentshield_feed_refused',
+    'silentshield_signals_sent', 'silentshield_signals_failed', 'silentshield_feed_updated',
+    'silentshield_pepper_fetched', 'silentshield_service_paused', 'silentshield_exchange',
 ];
 
 const Logs = () => {
@@ -90,6 +94,7 @@ const Logs = () => {
     const [auditLoading, setAuditLoading] = useState(true);
     const [auditTableLoading, setAuditTableLoading] = useState(false);
     const [expandedRow, setExpandedRow] = useState(null);
+    const detailRow = expandedRow ? (auditLogs.items || []).find((r) => r.id === expandedRow) : null;
 
     // Shared
     const [confirmAction, setConfirmAction] = useState(null);
@@ -257,8 +262,8 @@ const Logs = () => {
         {
             key: 'details', label: __('Details', 'forge12-security'), width: '100px',
             render: (v, row) => v ? (
-                <button className="f12-btn f12-btn--small" onClick={() => setExpandedRow(expandedRow === row.id ? null : row.id)}>
-                    {expandedRow === row.id ? __('Hide', 'forge12-security') : __('Show', 'forge12-security')}
+                <button className="f12-btn f12-btn--small" onClick={() => setExpandedRow(row.id)}>
+                    {__('Show', 'forge12-security')}
                 </button>
             ) : '-',
         },
@@ -331,21 +336,22 @@ const Logs = () => {
                             </select>
                         </div>
                         <DataTable columns={auditColumns} data={auditLogs.items || []} total={auditLogs.total || 0} page={auditPage} perPage={20} onPageChange={setAuditPage} loading={auditLoading || auditTableLoading} emptyMessage={__('No audit log entries found.', 'forge12-security')} />
-                        {expandedRow && (() => {
-                            const row = (auditLogs.items || []).find((r) => r.id === expandedRow);
-                            if (!row || !row.details) return null;
-                            return (
-                                <div style={{ margin: '12px 0', padding: 16, background: 'var(--f12-muted)', borderRadius: 8 }}>
-                                    <h4 style={{ margin: '0 0 8px' }}>{__('Event Details', 'forge12-security')}</h4>
-                                    <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 13 }}>
-                                        {typeof row.details === 'string' ? row.details : JSON.stringify(row.details, null, 2)}
-                                    </pre>
-                                </div>
-                            );
-                        })()}
                     </Card>
                 </>
             )}
+
+            <Modal isOpen={!!detailRow} onClose={() => setExpandedRow(null)} title={__('Event Details', 'forge12-security')} actions={
+                <button className="f12-btn" onClick={() => setExpandedRow(null)}>{__('Close', 'forge12-security')}</button>
+            }>
+                {detailRow && (
+                    <>
+                        {detailRow.description && <p style={{ marginTop: 0 }}>{detailRow.description}</p>}
+                        <pre style={{ margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all', fontSize: 13 }}>
+                            {typeof detailRow.details === 'string' ? detailRow.details : JSON.stringify(detailRow.details, null, 2)}
+                        </pre>
+                    </>
+                )}
+            </Modal>
 
             <Modal isOpen={!!confirmAction} onClose={() => !confirmLoading && setConfirmAction(null)} title={__('Confirm', 'forge12-security')} actions={
                 <>

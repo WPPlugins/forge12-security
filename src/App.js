@@ -8,6 +8,7 @@ import api from './utils/api';
 import Dashboard from './pages/Dashboard';
 import Firewall from './pages/Firewall';
 import Hardening from './pages/Hardening';
+import SilentShield from './pages/SilentShield';
 import RestRoutes from './pages/RestRoutes';
 import Exclusions from './pages/Exclusions';
 import Logs from './pages/Logs';
@@ -84,6 +85,7 @@ const App = () => {
                         <Route path={ROUTES.DDOS} element={<DDoS />} />
                         <Route path={ROUTES.TWO_FACTOR} element={<TwoFactor />} />
                         <Route path={ROUTES.HARDENING} element={<Hardening />} />
+                        <Route path={ROUTES.SILENTSHIELD} element={<SilentShield />} />
                         <Route path={ROUTES.REST_ROUTES} element={<RestRoutes />} />
                         <Route path={ROUTES.SCANNER} element={<Scanner />} />
                         <Route path={ROUTES.EXCLUSIONS} element={<Exclusions />} />

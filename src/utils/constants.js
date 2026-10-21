@@ -19,6 +19,7 @@ export const ROUTES = {
     PRIVACY: '/privacy',
     SETTINGS: '/settings',
     LICENSE: '/license',
+    SILENTSHIELD: '/silentshield',
 };
 
 export const SEVERITY_COLORS = {
@@ -79,4 +80,18 @@ export const EVENT_TYPES = [
     'audit_plugin_activated',
     'audit_plugin_deactivated',
     'audit_settings_changed',
+    'silentshield_failed',
+    'silentshield_blocked',
+    'silentshield_challenged',
+    'silentshield_block_downgraded',
+    'silentshield_feed_refused',
+    'silentshield_would_block',
+    'silentshield_would_challenge',
+    'silentshield_skipped',
+    'silentshield_signals_sent',
+    'silentshield_signals_failed',
+    'silentshield_feed_updated',
+    'silentshield_pepper_fetched',
+    'silentshield_service_paused',
+    'silentshield_exchange',
 ];

@@ -13,6 +13,9 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\SilentShield_Diagnosis;
+use Forge12\Security\Core\SilentShield_Pepper;
+use Forge12\Security\Core\SilentShield_Transport_Http;
 
 /**
  * REST API extension for plugin settings, modules, dashboard stats, and import/export.
@@ -39,6 +42,7 @@ class Extension_REST_Settings extends BaseControllerComponent
      */
     public const SECRET_KEYS = [
         'hardening_silentshield_api_key',
+        'hardening_silentshield_server_key',
         'safe_browsing_api_key',
         'notification_telegram_bot_token',
         'notification_slack_webhook',
@@ -249,6 +253,9 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         // Mask secret keys — never expose them to the frontend
         $settings['hardening_silentshield_api_key'] = !empty($settings['hardening_silentshield_api_key']) ? self::SECRET_MASK : '';
+        $settings['hardening_silentshield_server_key'] = !empty($settings['hardening_silentshield_server_key']) ? self::SECRET_MASK : '';
+        // Not a setting: what the service last said about the account, for a notice.
+        $settings['hardening_silentshield_avv_required'] = SilentShield_Transport_Http::avv_required();
 
         return new \WP_REST_Response($settings, 200);
     }
@@ -332,7 +339,40 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         $sanitized = $this->sanitize_settings((array)$params);
 
+        $before = $app->get_settings();
+
         $app->update_settings($sanitized);
+
+        // Changing a SilentShield setting is how an operator says "ask again", for
+        // instance after entering the server key anew. The service is asked right
+        // away, so the notice in the answer below is the current one. A save that
+        // leaves every SilentShield value as it was says nothing, and must not
+        // wipe the notice before anybody has read it.
+        $silentshield_changed = false;
+        $website_key_changed  = false;
+        $server_side_changed  = false;
+
+        foreach ($sanitized as $saved_key => $saved_value) {
+            if (0 === strpos($saved_key, 'hardening_silentshield_') && ($before[$saved_key] ?? null) !== $saved_value) {
+                $silentshield_changed = true;
+                $website_key_changed  = $website_key_changed || 'hardening_silentshield_api_key' === $saved_key;
+                // Only the server key and the switch that lets it be used change
+                // what the service would answer. The other switches do not.
+                $server_side_changed  = $server_side_changed || in_array($saved_key, ['hardening_silentshield_server_key', 'hardening_silentshield_enabled'], true);
+            }
+        }
+
+        if ($silentshield_changed) {
+            // A change of any value lets go of what was paused, which costs nothing.
+            SilentShield_Transport_Http::reset_pauses();
+        }
+
+        if ($website_key_changed || $server_side_changed) {
+            // The service is asked now, and only about what changed, so what the
+            // page says next is what it said. One entry of a key used to ask twice
+            // and every later switch asked again.
+            SilentShield_Diagnosis::run($website_key_changed, $server_side_changed);
+        }
 
         do_action('forge12_security/log', 'settings_changed',
             __('Security settings updated via admin panel.', 'forge12-security'),
@@ -342,6 +382,8 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         $updated = $app->get_settings();
         $updated['hardening_silentshield_api_key'] = !empty($updated['hardening_silentshield_api_key']) ? self::SECRET_MASK : '';
+        $updated['hardening_silentshield_server_key'] = !empty($updated['hardening_silentshield_server_key']) ? self::SECRET_MASK : '';
+        $updated['hardening_silentshield_avv_required'] = SilentShield_Transport_Http::avv_required();
 
         return new \WP_REST_Response([
             'message'  => __('Settings updated.', 'forge12-security'),

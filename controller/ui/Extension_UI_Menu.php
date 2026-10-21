@@ -90,6 +90,7 @@ class Extension_UI_Menu extends BaseControllerComponent
             'f12-security#/ddos'      => __('DDoS Protection', 'forge12-security'),
             'f12-security#/2fa'       => __('Two-Factor Auth', 'forge12-security'),
             'f12-security#/hardening' => __('Hardening', 'forge12-security'),
+            'f12-security#/silentshield' => __('SilentShield', 'forge12-security'),
             'f12-security#/rest-routes' => __('REST Routes', 'forge12-security'),
             'f12-security#/exclusions' => __('Excluded Paths', 'forge12-security'),
             'f12-security#/file-integrity' => __('File Integrity', 'forge12-security'),

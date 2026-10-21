@@ -25,6 +25,7 @@ require_once __DIR__ . '/Extension_REST_Onboarding.php';
 require_once __DIR__ . '/Extension_REST_LiveTraffic.php';
 require_once __DIR__ . '/Extension_REST_AIBots.php';
 require_once __DIR__ . '/Extension_REST_Privacy.php';
+require_once __DIR__ . '/Extension_REST_SilentShield.php';
 require_once __DIR__ . '/Extension_REST_RestRoutes.php';
 require_once __DIR__ . '/Extension_REST_ScanExclusions.php';
 
@@ -59,6 +60,7 @@ class ControllerREST extends BaseController
         $this->extensions['live_traffic'] = new Extension_REST_LiveTraffic($this);
         $this->extensions['ai_bots'] = new Extension_REST_AIBots($this);
         $this->extensions['privacy'] = new Extension_REST_Privacy($this);
+        $this->extensions['silentshield'] = new Extension_REST_SilentShield($this);
         $this->extensions['rest_routes'] = new Extension_REST_RestRoutes($this);
         $this->extensions['scan_exclusions'] = new Extension_REST_ScanExclusions($this);
 

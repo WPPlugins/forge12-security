@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.7.18
+ * Version:           3.8.2
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.7.18');
+define('F12_SECURITY_VERSION', '3.8.2');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -63,6 +63,19 @@ require_once F12_SECURITY_DIR . 'core/ServiceAllowlist.php';
 require_once F12_SECURITY_DIR . 'core/BlockPage.php';
 require_once F12_SECURITY_DIR . 'core/AlertQueue.php';
 require_once F12_SECURITY_DIR . 'core/AlertRecipients.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Transport.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Pepper.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Fingerprint.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_HumanFeatures.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Queue.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Status.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Links.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Debug.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Exchange.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Diagnosis.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Feed.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Gate.php';
+require_once F12_SECURITY_DIR . 'core/SilentShield_Challenge.php';
 require_once F12_SECURITY_DIR . 'core/Component.php';
 
 // Manager
@@ -102,6 +115,8 @@ use Forge12\Security\Controller\ControllerFirewall;
 use Forge12\Security\Controller\ControllerLicense;
 use Forge12\Security\Controller\ControllerAuth;
 use Forge12\Security\Controller\ControllerHardening;
+use Forge12\Security\Controller\Extension_Hardening_SilentShieldFeed;
+use Forge12\Security\Controller\Extension_Hardening_SilentShieldSignals;
 use Forge12\Security\Controller\ControllerScanner;
 use Forge12\Security\Controller\ControllerLogging;
 use Forge12\Security\Controller\ControllerGDPR;
@@ -1015,6 +1030,14 @@ class Forge12_Security extends BaseApp
             // Hardening – SilentShield behaviour check on the login forms
             'hardening_silentshield_enabled' => false,
             'hardening_silentshield_api_key' => '',
+            // The secret counterpart, for the reputation calls only. Never sent to a browser.
+            'hardening_silentshield_server_key' => '',
+
+            // Hardening – SilentShield signals and reputation feed (all opt-in)
+            'hardening_silentshield_report_bots'   => false,
+            'hardening_silentshield_report_humans' => false,
+            'hardening_silentshield_use_feed'      => false,
+            'hardening_silentshield_feed_mode'     => 'log',
 
             // Hardening – HIBP Passwort-Check
             'hardening_hibp_check' => false,
@@ -1638,6 +1661,8 @@ class Forge12_Security extends BaseApp
         wp_clear_scheduled_hook('f12sec_malware_scan');
         wp_clear_scheduled_hook('f12sec_db_scan');
         wp_clear_scheduled_hook(BotVerification::CRON_HOOK);
+        wp_clear_scheduled_hook(Extension_Hardening_SilentShieldSignals::SEND_HOOK);
+        wp_clear_scheduled_hook(Extension_Hardening_SilentShieldFeed::FETCH_HOOK);
         wp_clear_scheduled_hook(CronHealth::HOOK);
 
         flush_rewrite_rules();
