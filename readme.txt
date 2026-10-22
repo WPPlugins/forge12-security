@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.8.3
+Stable tag: 3.8.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.8.4 =
+A scan that cannot continue because PHP is out of memory now says so, and stops instead of pausing for ever.
+
+* The log line for a pause because of memory names the memory ("Memory limit reached, 118 MB of 128 MB in use") instead of calling it an execution limit. Before, a site whose plugins already used most of the memory limit before the first step could start showed "Execution limit reached - scan will resume automatically" every few seconds and never got any further.
+* When the scan has paused three times in a row for memory without getting any further, it stops with a message that names the step and the figures and asks for a higher WP_MEMORY_LIMIT (256M is usually enough). A scan that gets further after each pause is not affected.
+
 = 3.8.3 =
 The malware scan recognises two more backdoor families, and scripts that do not belong to WordPress are named as such.
 
@@ -286,6 +292,9 @@ Unused columns and indexes left in the plugin tables by an older add-on release 
 * Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
 
 == Upgrade Notice ==
+
+= 3.8.4 =
+A scan that is stuck because PHP is out of memory now says so and stops with a clear message instead of pausing for ever.
 
 = 3.8.3 =
 Two more backdoor families are recognised, and unknown scripts among the WordPress core files say why they are reported.

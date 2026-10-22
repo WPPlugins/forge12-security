@@ -144,6 +144,19 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     private const MAX_STALLED_KILLS = 3;
 
     /**
+     * Pauses for lack of memory, in a row and without anything moving, after
+     * which the scan stops.
+     *
+     * A pause for time always gets further on the next run. A pause for memory
+     * does not when the site is already past the line before the first step
+     * starts: the next run loads the same plugins, lands on the same number and
+     * pauses at the same place, for as long as nobody notices.
+     *
+     * @since 3.8.4
+     */
+    private const MAX_MEMORY_PAUSES = 3;
+
+    /**
      * Where a cancellation is recorded for the process that may still be running.
      *
      * Holds the id of the cancelled scan. A separate option rather than a field
@@ -731,6 +744,21 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             '' !== $last ? $last : '—'
         );
 
+        $this->fail_scan($message, $step_key);
+
+        return true;
+    }
+
+    /**
+     * Stop the scan for good: failed, unlocked, nothing booked to continue it.
+     *
+     * @param string $message  What the operator is told.
+     * @param string $step_key The step the scan was in.
+     * @return void
+     * @since  3.8.4
+     */
+    private function fail_scan(string $message, string $step_key): void
+    {
         unset($this->state['run_open']);
         $this->add_log($message, 'error');
         $this->state['status'] = 'failed';
@@ -751,8 +779,6 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             'step'          => $step_key,
             'error'         => $message,
         ]);
-
-        return true;
     }
 
     /**
@@ -918,16 +944,31 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
     private function should_pause(): bool
     {
+        return '' !== $this->pause_reason();
+    }
+
+    /**
+     * Why this run has to stop, if it does.
+     *
+     * Told apart because the three are not the same to the operator: a pause for
+     * time moves the scan on, a pause for memory does not unless something
+     * changes, and a cancellation is a decision.
+     *
+     * @return string 'cancelled', 'time', 'memory', or '' when the run may go on.
+     * @since  3.8.4
+     */
+    private function pause_reason(): string
+    {
         if ($this->cancelled) {
-            return true;
+            return 'cancelled';
         }
         if (microtime(true) > $this->deadline()) {
-            return true;
+            return 'time';
         }
         if ($this->limit_bytes > 0 && memory_get_usage(true) > $this->limit_bytes * 0.8) {
-            return true;
+            return 'memory';
         }
-        return false;
+        return '';
     }
 
     /**
@@ -1075,16 +1116,65 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['stalled_kills'] = 0;
         $this->state['active_seconds'] = round($this->active_seconds(), 1);
 
+        $memory = 'memory' === $this->pause_reason();
+        $used   = (int) round(memory_get_usage(true) / 1048576);
+        $limit  = (int) round($this->limit_bytes / 1048576);
+
+        if ($memory) {
+            // Counted only while nothing moves. A long scan that pauses for
+            // memory now and then and gets further each time is working; one
+            // that pauses again at the same mark will do so for ever.
+            $mark  = $this->progress_mark();
+            $same  = (string) ($this->state['memory_pause_mark'] ?? '') === $mark;
+            $count = $same ? (int) ($this->state['memory_pauses'] ?? 0) + 1 : 1;
+
+            $this->state['memory_pause_mark'] = $mark;
+            $this->state['memory_pauses']     = $count;
+
+            if ($count >= self::MAX_MEMORY_PAUSES) {
+                $step_key = (string) ($this->state['current_step'] ?? '');
+                $step     = (string) ($this->state['steps'][$step_key]['label'] ?? $step_key);
+
+                $this->fail_scan(
+                    sprintf(
+                        /* translators: 1: number of pauses, 2: name of the scan step, 3: memory in use in MB, 4: memory limit in MB */
+                        __('The scan paused %1$d times in a row during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.', 'forge12-security'),
+                        $count,
+                        '' !== $step ? $step : '—',
+                        $used,
+                        $limit
+                    ),
+                    $step_key
+                );
+
+                return;
+            }
+        } else {
+            unset($this->state['memory_pause_mark'], $this->state['memory_pauses']);
+        }
+
         // A pause is only a pause if something comes back. Where the heartbeat
         // proves that nothing does, "will resume automatically" is a promise the
         // operator has no way to check.
         $cron = \Forge12\Security\Core\CronHealth::report();
 
         if ('critical' === $cron['state']) {
-            $this->add_log(__('Execution limit reached — the scan is paused, and nothing on this site will resume it.', 'forge12-security'), 'error');
+            $this->add_log(
+                $memory
+                    /* translators: 1: memory in use in MB, 2: memory limit in MB */
+                    ? sprintf(__('Memory limit reached (%1$d MB of %2$d MB in use) — the scan is paused, and nothing on this site will resume it.', 'forge12-security'), $used, $limit)
+                    : __('Execution limit reached — the scan is paused, and nothing on this site will resume it.', 'forge12-security'),
+                'error'
+            );
             $this->add_log($cron['summary'], 'error');
         } else {
-            $this->add_log(__('Execution limit reached — scan will resume automatically', 'forge12-security'), 'info');
+            $this->add_log(
+                $memory
+                    /* translators: 1: memory in use in MB, 2: memory limit in MB */
+                    ? sprintf(__('Memory limit reached (%1$d MB of %2$d MB in use) — scan will resume automatically', 'forge12-security'), $used, $limit)
+                    : __('Execution limit reached — scan will resume automatically', 'forge12-security'),
+                'info'
+            );
 
             if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
                 $this->add_log(
