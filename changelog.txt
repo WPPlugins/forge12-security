@@ -6,6 +6,13 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.8.3 =
+The malware scan recognises two more backdoor families, and scripts that do not belong to WordPress are named as such.
+
+* New behaviour rule: a file manager shell with a cookie login (the b374k family) is recognised by the login itself - a password hash held in a global, sha1(md5()) of the posted password, a cookie named pass - and no longer only by the name of the tool. A copy that never mentions the name is found.
+* New behaviour rule: an upload that opens only for a hashed User-Agent and a hashed password, and then writes the file into the web root. These files imitate WordPress files with invented documentation and contain no word a signature looks for.
+* A script in wp-admin, wp-includes or the installation root that WordPress never shipped is now reported with the reason "Executable file not part of WordPress core" and a critical entry in the log, as a script among a plugin's files already was. Data files in those places (a .rnd seed, an image) stay plain additions.
+
 = 3.8.2 =
 SilentShield: a blocked person can ask for the block to be lifted, and the reputation list no longer runs out unnoticed.
 

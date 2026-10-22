@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.8.2
+Stable tag: 3.8.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,13 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.8.3 =
+The malware scan recognises two more backdoor families, and scripts that do not belong to WordPress are named as such.
+
+* New behaviour rule: a file manager shell with a cookie login (the b374k family) is recognised by the login itself - a password hash held in a global, sha1(md5()) of the posted password, a cookie named pass - and no longer only by the name of the tool. A copy that never mentions the name is found.
+* New behaviour rule: an upload that opens only for a hashed User-Agent and a hashed password, and then writes the file into the web root. These files imitate WordPress files with invented documentation and contain no word a signature looks for.
+* A script in wp-admin, wp-includes or the installation root that WordPress never shipped is now reported with the reason "Executable file not part of WordPress core" and a critical entry in the log, as a script among a plugin's files already was. Data files in those places (a .rnd seed, an image) stay plain additions.
+
 = 3.8.2 =
 SilentShield: a blocked person can ask for the block to be lifted, and the reputation list no longer runs out unnoticed.
 
@@ -273,25 +280,15 @@ SilentShield: the way in is now the registration.
 
 * The SilentShield page sends you to the registration on silentshield.io instead of the key-only page. The bot hints and the reputation list need a server key, and that needs an account; the key-only page covers the website key for the login check alone.
 
-= 3.8.0 =
-Optional bot reporting and a reputation list for the SilentShield service, both off by default.
-
-* New in the Hardening settings, once SilentShield is switched on and a server key is entered (the secret key from the SilentShield dashboard, not the website key): "Report bot hints" sends a keyed hash of the network segment and User-Agent, a reason code and the hour, never the address or User-Agent itself, when the firewall blocks a request, rate limiting slows it, a honeypot catches it or a crawler fails verification. These are hints, not proof: a legitimate visitor who trips the firewall is reported too.
-* "Use reputation list" loads a signed list of known bot fingerprints and compares requests with it on your own server; nothing about your visitors is sent for that. "Log only", the default, records who would be affected and acts on nothing. "Enforce" blocks listed fingerprints or shows them a short computing task in the browser. The task only slows simple bots down. On the login page and in wp-admin a block becomes the task, so an administrator cannot be locked out. Hosts that replace 4xx error pages can hide the task page, so do not use Enforce there.
-* The Data Protection screen drafts the matching sentences for your privacy policy, including the cookie that lives for 30 minutes after the task is solved. A separate switch sends two coarse features of logins judged to be human, without any identifier: the browser family and the main language of the browser.
-* A new SilentShield page under Hardening holds the keys, the switches and the mode, shows what each part does and what it sends before a key is entered, and afterwards the state of the connection and the list, a chart of the last 14 days and every batch of hints sent.
-* The audit log records each batch of hints sent (counts, reasons and the coarse features, hashes cut short), each list update, each fetch of the key for the hashes and each pause of a call.
-* The Logs page lists the new events.
-* If SilentShield reports that no data processing agreement (AVV) is on record for the account, the Hardening settings say so, the plugin leaves the service alone for a day, and entering the server key again or pressing Check key makes it ask at once.
-* Under both key fields on the SilentShield page a status line says whether the key was accepted, is in use, or why not (unknown key, no agreement on record, feature switched off, service unreachable). Saving a key and pressing Check key ask the service for real.
-* The audit log and the SilentShield page now show every call to the service as one line: the path, the start of the key, the status, the result and the time it took. A key is never written in full. A switch on the SilentShield page also keeps, for 30 minutes, what was sent and what came back, with keys, the pepper and fingerprints blanked.
-
 = 3.7.18 =
 Unused columns and indexes left in the plugin tables by an older add-on release are removed.
 
 * Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
 
 == Upgrade Notice ==
+
+= 3.8.3 =
+Two more backdoor families are recognised, and unknown scripts among the WordPress core files say why they are reported.
 
 = 3.8.2 =
 A blocked person can ask for the block to be lifted, the reputation list no longer runs out unnoticed, and PHP 8.4 notices are gone.

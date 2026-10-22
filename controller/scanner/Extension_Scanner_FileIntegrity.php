@@ -2065,13 +2065,43 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $current_hash = md5_file($absolute_path);
             $file_size = (int) filesize($absolute_path);
 
-            $this->record_file($model, $relative_path, [
+            $row = [
                 'expected_hash' => '',
                 'current_hash'  => $current_hash,
                 'status'        => 'added',
                 'file_size'     => $file_size,
                 'last_scanned'  => current_time('mysql', true),
-            ]);
+            ];
+
+            // Everything WordPress ships is in the manifest, so a script that
+            // is not in it has no business in wp-admin, wp-includes or the
+            // installation root. A key, a log or a stray image in those places
+            // stays a plain "added"; code, and the files that decide how code
+            // runs, say so — the same statement a package gets in
+            // report_unpublished_files(), because it is the same question.
+            $executable = self::is_executable_name(basename($relative_path));
+
+            if ($executable) {
+                $row['matched_rule']     = __('Executable file not part of WordPress core', 'forge12-security');
+                $row['matched_category'] = 'Integrity';
+                $row['matched_kind']     = 'unpublished';
+            }
+
+            $this->record_file($model, $relative_path, $row);
+
+            if ($executable) {
+                do_action(
+                    'forge12_security/log',
+                    'unpublished_core_file',
+                    sprintf(
+                        /* translators: %s: path of the file */
+                        __('An executable file that WordPress never published was found in its core directories: %s', 'forge12-security'),
+                        $relative_path
+                    ),
+                    'critical',
+                    ['file' => $relative_path, 'package' => 'wordpress-core']
+                );
+            }
 
             $this->state['last_path'] = $relative_path;
 

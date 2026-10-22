@@ -122,5 +122,32 @@
         "requires": {
             "check": "hidden_string_decodes_to_code"
         }
+    },
+    {
+        "name": "Backdoor - password-gated file manager shell",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "Holds a password hash in $GLOBALS['pass'], compares sha1(md5()) of the posted password against it and then sets a cookie named pass. That is the login of a ready-made file manager and terminal shell; the file does not need to say what it is called or to use any function a signature looks for.",
+        "all_of": [
+            "/\\$GLOBALS\\s*\\[\\s*['\"]pass['\"]\\s*\\]\\s*=\\s*['\"][0-9a-f]{32,64}['\"]/i",
+            "/\\bsha1\\s*\\(\\s*md5\\s*\\(\\s*\\$\\w+\\s*\\[\\s*['\"]pass['\"]\\s*\\]\\s*\\)\\s*\\)/i",
+            "/\\bsetcookie\\s*\\(\\s*['\"]pass['\"]/i"
+        ]
+    },
+    {
+        "name": "Backdoor - upload opened by a hashed User-Agent",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "Compares a hash of the visitor's User-Agent and a hash of a posted password against fixed values, and only then writes an uploaded file into the web root. Nothing legitimate unlocks a file upload by User-Agent; it is how a backdoor stays invisible to everyone who does not know the string.",
+        "all_of": [
+            "/\\b(?:md5|sha1)\\s*\\(\\s*\\$_SERVER\\s*\\[\\s*['\"]HTTP_USER_AGENT['\"]\\s*\\]\\s*\\)/i",
+            "/\\b(?:md5|sha1)\\s*\\(\\s*\\$_POST\\s*\\[/i",
+            "/\\b(?:is_uploaded_file|move_uploaded_file)\\s*\\(/i",
+            "/DOCUMENT_ROOT/"
+        ],
+        "requires": {
+            "check": "all_of_within",
+            "window": 4000
+        }
     }
 ]
