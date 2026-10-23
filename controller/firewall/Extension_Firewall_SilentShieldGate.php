@@ -43,6 +43,18 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
     private const COALESCE_WINDOW = 300;
 
     /**
+     * Filter an add-on answers to say the visitor is on another list than the account's.
+     *
+     * Receives null and returns null or array{fp: string}: the visitor's hash, 64 lowercase
+     * hex characters. Whatever the add-on says counts as a challenge and never as a block;
+     * the mode, the exemptions and the pass cookie apply as they do to the account list.
+     */
+    public const NETWORK_MATCH_FILTER = 'forge12_security/silentshield/network_match';
+
+    /** @var string Code for the unblock page of the visitor currently challenged by the network list, '' otherwise. */
+    private string $network_code = '';
+
+    /**
      * Register the gate.
      *
      * @return void
@@ -104,9 +116,14 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         $app      = Forge12_Security::getInstance();
         $settings = $app->get_settings();
 
-        if (!$this->is_switched_on($settings) || !$app->is_module_enabled('firewall')) {
+        $account_on = $this->is_switched_on($settings);
+        $network_on = (bool) has_filter(self::NETWORK_MATCH_FILTER);
+
+        if ((!$account_on && !$network_on) || !$app->is_module_enabled('firewall')) {
             return $this->pass('disabled');
         }
+
+        $this->network_code = '';
 
         if ($this->is_cli()) {
             return $this->pass('exempt_cli');
@@ -128,17 +145,41 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
             ? $settings['hardening_silentshield_feed_mode']
             : 'log';
 
-        if (!SilentShield_Feed::has_current_list()) {
-            return $this->pass('no_feed');
+        $fp     = '';
+        $entry  = null;
+        $source = 'account';
+
+        if ($account_on && SilentShield_Feed::has_current_list()) {
+            $fp = SilentShield_Fingerprint::for_current_request();
+
+            if ('' !== $fp) {
+                $entry = SilentShield_Feed::lookup($fp);
+            }
         }
 
-        $fp = SilentShield_Fingerprint::for_current_request();
-        if ('' === $fp) {
-            return $this->pass('no_fingerprint');
+        // The account list says nothing about this visitor: ask the add-on that keeps the network list.
+        if (null === $entry && $network_on) {
+            $hit = $this->network_hit();
+
+            if (null !== $hit) {
+                $fp     = $hit;
+                $source = 'network';
+                // Only ever a challenge, whatever the add-on meant: the network's word is not grounds for a block page.
+                $entry  = ['level' => 'challenge', 'conf' => 'medium', 'exp' => time() + DAY_IN_SECONDS];
+
+                $this->network_code = 'network.' . $hit;
+            }
         }
 
-        $entry = SilentShield_Feed::lookup($fp);
         if (null === $entry) {
+            if ($account_on && !SilentShield_Feed::has_current_list() && !$network_on) {
+                return $this->pass('no_feed');
+            }
+
+            if ($account_on && '' === $fp && !$network_on) {
+                return $this->pass('no_fingerprint');
+            }
+
             return $this->pass('no_entry', $fp);
         }
 
@@ -158,7 +199,8 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         $verdict = [
             'action'     => $decision['action'],
             'would'      => $decision['would'],
-            'reason'     => 'feed_entry',
+            'reason'     => 'network' === $source ? 'network_entry' : 'feed_entry',
+            'source'     => $source,
             'fp'         => substr($fp, 0, 12),
             'level'      => (string) $entry['level'],
             'conf'       => (string) $entry['conf'],
@@ -201,6 +243,26 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         }
 
         return $verdict;
+    }
+
+    /**
+     * Ask the add-on whether this visitor is on the network list.
+     *
+     * Fails open: an add-on that raises, or answers with anything but a well formed hash, says nothing.
+     *
+     * @return string|null The visitor's hash, or null.
+     */
+    private function network_hit(): ?string
+    {
+        try {
+            $answer = apply_filters(self::NETWORK_MATCH_FILTER, null);
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        $hash = is_array($answer) && isset($answer['fp']) && is_string($answer['fp']) ? $answer['fp'] : '';
+
+        return 1 === preg_match('/^[0-9a-f]{64}$/D', $hash) ? $hash : null;
     }
 
     /**
@@ -474,7 +536,7 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         ob_start();
 
         try {
-            SilentShield_Challenge::render();
+            SilentShield_Challenge::render($this->network_unblock());
         } catch (\Throwable $e) {
             while (ob_get_level() > $level) {
                 ob_end_clean();
@@ -489,6 +551,25 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         }
 
         return $page;
+    }
+
+    /**
+     * What a person wrongly challenged by the network list can do about it.
+     *
+     * @return array{text: string, code: string, url: string, label: string}|array{} Empty for a challenge from the account list.
+     */
+    private function network_unblock(): array
+    {
+        if ('' === $this->network_code) {
+            return [];
+        }
+
+        return [
+            'text'  => __('Challenged by mistake? You can ask for this to be lifted. Please quote this code:', 'forge12-security'),
+            'code'  => $this->network_code,
+            'url'   => SilentShield_Links::unblock($this->network_code),
+            'label' => __('Ask for the challenge to be lifted', 'forge12-security'),
+        ];
     }
 
     /**
@@ -661,6 +742,7 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
             'level'           => $verdict['level'],
             'conf'            => $verdict['conf'],
             'reason'          => $verdict['reason'],
+            'source'          => $verdict['source'] ?? 'account',
             'action'          => $action,
             'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', self::COALESCE_WINDOW, $event),
         ]);

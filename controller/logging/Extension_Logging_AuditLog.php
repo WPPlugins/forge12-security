@@ -60,7 +60,7 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
      * @since 3.3.24
      */
     public const SECURITY_EVENT_TYPES = [
-        'ip_block_created', 'waf_blocked', 'rate_limited', 'bot_blocked', 'rest_blocked',
+        'ip_block_created', 'waf_blocked', 'rate_limited', 'rate_limited_crawler', 'bot_blocked', 'rest_blocked',
         'file_restored', 'file_quarantined', 'file_deleted',
         'malware_detected', 'file_scan_completed', 'db_scan_completed',
         'vulnerability_detected', '2fa_enabled', '2fa_disabled', '2fa_replay',

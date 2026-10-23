@@ -432,6 +432,16 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             return false;
         }
 
+        // "Critical only", as the first-run question proposes. A scan that
+        // stopped before it finished is not a finding but a report that there
+        // will be none, and is kept.
+        if ('critical' === ($settings['notification_min_severity'] ?? 'high')
+            && 'critical' !== $severity
+            && 'file_scan_failed' !== $event_type
+        ) {
+            return false;
+        }
+
         if (in_array($severity, ['critical', 'high'], true)) {
             return true;
         }
@@ -444,7 +454,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             return 'info' !== $severity;
         }
 
-        if (in_array($event_type, ['waf_blocked', 'ip_block_created', 'rate_limited', 'rate_limited_404', 'country_blocked'], true)) {
+        if (in_array($event_type, ['waf_blocked', 'ip_block_created', 'rate_limited', 'rate_limited_crawler', 'rate_limited_404', 'country_blocked'], true)) {
             return !empty($settings['notification_on_block']);
         }
 
@@ -533,6 +543,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             'ip_block_created'       => __('Address blocked', 'forge12-security'),
             'ip_blocked'             => __('Request from a blocked address', 'forge12-security'),
             'rate_limited'           => __('Address rate limited', 'forge12-security'),
+            'rate_limited_crawler'   => __('Verified crawler over the rate limit (not blocked)', 'forge12-security'),
             'rate_limited_404'       => __('Address rate limited after too many 404s', 'forge12-security'),
             'country_blocked'        => __('Request blocked by country', 'forge12-security'),
             'login_locked'           => __('Login locked after failed attempts', 'forge12-security'),

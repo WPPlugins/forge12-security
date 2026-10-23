@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.8.4
+Stable tag: 3.8.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,39 +259,32 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.8.6 =
+An add-on can now tell the SilentShield gate that a visitor is on a second list, and a search-engine crawler that has proved who it is and sends more requests than the rate limit allows is logged under its own entry. Nothing else changes for an installation without such an add-on.
+
+* New filter forge12_security/silentshield/network_match. The gate asks it only when the account's list says nothing about the visitor, and it runs for this even where SilentShield itself is not set up.
+* A hit on a list of this kind is only ever a challenge, never a block. The mode, the exemptions (logged-in users, trusted addresses, REST, cron, verified crawlers) and the pass cookie apply as they do to the account's list. A malformed answer, or an add-on that fails, is ignored and the request goes through.
+* The challenge page offers a person who was challenged by mistake a code (network.<hash>) and a link to the page where the challenge can be lifted. The hash leaves the site only if that link is followed.
+* A verified crawler over the rate limit is logged as "Verified crawler over the rate limit (not blocked)" instead of "Address rate limited". It was never blocked; the log said "rate limited" all the same, and anything that counts those entries took it for a refused address. The audit log and the notification mail list it as before, and an address that is refused for sending too much is still logged as "Address rate limited".
+* Crawlers that are over the limit are no longer counted among the rate-limited addresses in the firewall overview and in the reports.
+* The scan no longer reports three kinds of harmless files as critical: the 404 stub that WPForms, BackWPup and other plugins write into their directories (only while it holds nothing but a status line), a core file in the site root such as wp-load.php that is requested directly (only while it matches the copy WordPress publishes), and compiled translations (.l10n.php) that hold only data after a language update. A modified or extended file in any of these places is still reported.
+* The Excluded paths page offers the generated files of Borlabs Cookie and of Avada's page builder as suggestions to tick. Neither is ever applied by itself.
+* A site with no alert address is now asked once, on the dashboard, the plugin list and the plugin's own screens: should critical findings be emailed, and to which address (the administrator address is proposed, in plain view). One click sets it; "No emails, thanks" is remembered. Nothing is switched on without that click, and a site that already has an address or another channel is not asked.
+* New setting "Send emails for" under Settings, Notifications: critical findings only, or critical and high (the previous behaviour, still the default). The question proposes critical only.
+* The notification email field said "Leave empty for admin email". That was never true: without an address no email is sent. The text now says so.
+* An excluded path now covers that directory and what lies below it, and nothing else. Until now a directory or file whose name merely began the same way was excluded with it.
+* The bot hints sent to your SilentShield account (only with that switch on) no longer include a bot claim that could not be checked, such as the genuine ClaudeBot and GPTBot, or a crawler over the rate limit. Only a disproven claim, a blocked request, a hit on the hidden form field and an address refused for sending too much are sent.
+
 = 3.8.4 =
 A scan that cannot continue because PHP is out of memory now says so, and stops instead of pausing for ever.
 
 * The log line for a pause because of memory names the memory ("Memory limit reached, 118 MB of 128 MB in use") instead of calling it an execution limit. Before, a site whose plugins already used most of the memory limit before the first step could start showed "Execution limit reached - scan will resume automatically" every few seconds and never got any further.
 * When the scan has paused three times in a row for memory without getting any further, it stops with a message that names the step and the figures and asks for a higher WP_MEMORY_LIMIT (256M is usually enough). A scan that gets further after each pause is not affected.
 
-= 3.8.3 =
-The malware scan recognises two more backdoor families, and scripts that do not belong to WordPress are named as such.
-
-* New behaviour rule: a file manager shell with a cookie login (the b374k family) is recognised by the login itself - a password hash held in a global, sha1(md5()) of the posted password, a cookie named pass - and no longer only by the name of the tool. A copy that never mentions the name is found.
-* New behaviour rule: an upload that opens only for a hashed User-Agent and a hashed password, and then writes the file into the web root. These files imitate WordPress files with invented documentation and contain no word a signature looks for.
-* A script in wp-admin, wp-includes or the installation root that WordPress never shipped is now reported with the reason "Executable file not part of WordPress core" and a critical entry in the log, as a script among a plugin's files already was. Data files in those places (a .rnd seed, an image) stay plain additions.
-
-= 3.8.2 =
-SilentShield: a blocked person can ask for the block to be lifted, and the reputation list no longer runs out unnoticed.
-
-* The block page for a listed fingerprint now carries a code and a link to the request page on silentshield.io, in the language of the website. It appears only while the service takes requests (it says so in its signed list). The code is the service's name for your account plus the visitor's own fingerprint; nothing is sent from your server, and nothing is loaded by the page: the visitor follows the link if they want to.
-* The block page now looks like this plugin's other block pages instead of the bare WordPress error page.
-* The reputation list is fetched every hour instead of twice a day, so a request granted on silentshield.io and newly listed bots reach the site within the hour. An unchanged list costs one short answer without a body.
-* A stored list that had run out was never replaced for as long as the service's list did not change, because the service kept answering "not modified". The plugin now asks for a full list whenever the stored one has expired.
-* On PHP 8.4 the plugin no longer triggers a deprecation notice when it starts (an implicitly nullable parameter in the component base class).
-
-= 3.8.1 =
-SilentShield: the way in is now the registration.
-
-* The SilentShield page sends you to the registration on silentshield.io instead of the key-only page. The bot hints and the reputation list need a server key, and that needs an account; the key-only page covers the website key for the login check alone.
-
-= 3.7.18 =
-Unused columns and indexes left in the plugin tables by an older add-on release are removed.
-
-* Installations that ran an older release of the Pro add-on carry a few columns and indexes in the firewall rule, request counter and two-factor tables that nothing reads. The update removes exactly those and leaves everything else, including all stored rules, counters and two-factor settings, as it is.
-
 == Upgrade Notice ==
+
+= 3.8.6 =
+An add-on can now tell the gate about a second list, and a verified crawler over the rate limit is logged under its own event. Nothing is blocked differently.
 
 = 3.8.4 =
 A scan that is stuck because PHP is out of memory now says so and stops with a clear message instead of pausing for ever.

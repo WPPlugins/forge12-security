@@ -140,9 +140,49 @@ class ScanExclusions
         }
 
         foreach ($fragments as $fragment) {
-            if (false !== strpos($relative, $fragment)) {
+            if (self::contains($relative, $fragment)) {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether an installation-relative path lies at or below a fragment.
+     *
+     * Whole path segments, not characters. The fragment was compared as a
+     * substring, so excluding `wp-content/uploads/borlabs-cookie` also excluded
+     * `wp-content/uploads/borlabs-cookie-evil/shell.php` and
+     * `wp-content/uploads/borlabs-cookie.php` — a directory or file an attacker
+     * can name whatever they like, standing in the one place nothing looks.
+     * The fragment still may sit anywhere in the path (a multisite upload tree
+     * has a prefix), but it has to start and end on a slash or at an end.
+     *
+     * @param string $relative Installation-relative path with forward slashes.
+     * @param string $fragment Excluded path, no surrounding slashes.
+     * @return bool
+     * @since  3.8.6
+     */
+    public static function contains(string $relative, string $fragment): bool
+    {
+        if ('' === $fragment) {
+            return false;
+        }
+
+        $length = strlen($fragment);
+        $at     = strpos($relative, $fragment);
+
+        while (false !== $at) {
+            $before = 0 === $at || '/' === $relative[$at - 1];
+            $end    = $at + $length;
+            $after  = strlen($relative) === $end || '/' === $relative[$end];
+
+            if ($before && $after) {
+                return true;
+            }
+
+            $at = strpos($relative, $fragment, $at + 1);
         }
 
         return false;

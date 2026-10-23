@@ -10,6 +10,7 @@
  * @var string $action  URL the form posts back to.
  * @var string $style   Style element printed by the style registry.
  * @var string $script  Script element printed by the script registry.
+ * @var array  $unblock Text, code, url and label of the pointer for a person challenged by mistake; empty for none.
  */
 
 if (!defined('ABSPATH')) { exit; }
@@ -37,6 +38,9 @@ echo $style;
 <noscript>
 <p class="notice"><?php echo esc_html__('This check needs JavaScript. Please turn it on and reload the page. If that is not possible, please contact the operator of this website.', 'forge12-security'); ?></p>
 </noscript>
+<?php if (!empty($unblock['code']) && !empty($unblock['url'])) : ?>
+<p class="cookie-note"><?php echo esc_html((string) ($unblock['text'] ?? '')); ?> <code><?php echo esc_html((string) $unblock['code']); ?></code><br><a href="<?php echo esc_url((string) $unblock['url']); ?>" rel="noopener noreferrer"><?php echo esc_html((string) ($unblock['label'] ?? '')); ?></a></p>
+<?php endif; ?>
 </div>
 <?php
 // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Element composed by WP_Scripts from the plugin's own script URL.

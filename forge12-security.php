@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.8.4
+ * Version:           3.8.6
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.8.4');
+define('F12_SECURITY_VERSION', '3.8.6');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -1202,6 +1202,9 @@ class Forge12_Security extends BaseApp
 
             // Notifications
             'notification_email'            => '',
+            // Lowest severity that is mailed: 'high' (critical and high, as it has
+            // always been) or 'critical'. The first-run question proposes 'critical'.
+            'notification_min_severity'     => 'high',
             'notification_on_block'         => false,
             'notification_on_scan_fail'     => true,
             'notification_on_scan_changes'  => true,

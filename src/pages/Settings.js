@@ -115,8 +115,21 @@ const Settings = () => {
                         type="email"
                         value={localSettings.notification_email || ''}
                         onChange={(e) => handleChange('notification_email', e.target.value)}
-                        placeholder={__('Leave empty for admin email', 'forge12-security')}
+                        placeholder={__('name@example.com', 'forge12-security')}
                     />
+                    <small>{__('Without an address no alert email is sent.', 'forge12-security')}</small>
+                </div>
+
+                <div className="f12-form-group">
+                    <label>{__('Send emails for', 'forge12-security')}</label>
+                    <select
+                        value={localSettings.notification_min_severity === 'critical' ? 'critical' : 'high'}
+                        onChange={(e) => handleChange('notification_min_severity', e.target.value)}
+                    >
+                        <option value="critical">{__('Critical findings only', 'forge12-security')}</option>
+                        <option value="high">{__('Critical and high findings', 'forge12-security')}</option>
+                    </select>
+                    <small>{__('Critical findings are sent at once. The rest stays in the plugin and in the weekly report.', 'forge12-security')}</small>
                 </div>
 
                 <Toggle

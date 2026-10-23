@@ -6,6 +6,22 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.8.6 =
+An add-on can now tell the SilentShield gate that a visitor is on a second list, and a search-engine crawler that has proved who it is and sends more requests than the rate limit allows is logged under its own entry. Nothing else changes for an installation without such an add-on.
+
+* New filter forge12_security/silentshield/network_match. The gate asks it only when the account's list says nothing about the visitor, and it runs for this even where SilentShield itself is not set up.
+* A hit on a list of this kind is only ever a challenge, never a block. The mode, the exemptions (logged-in users, trusted addresses, REST, cron, verified crawlers) and the pass cookie apply as they do to the account's list. A malformed answer, or an add-on that fails, is ignored and the request goes through.
+* The challenge page offers a person who was challenged by mistake a code (network.<hash>) and a link to the page where the challenge can be lifted. The hash leaves the site only if that link is followed.
+* A verified crawler over the rate limit is logged as "Verified crawler over the rate limit (not blocked)" instead of "Address rate limited". It was never blocked; the log said "rate limited" all the same, and anything that counts those entries took it for a refused address. The audit log and the notification mail list it as before, and an address that is refused for sending too much is still logged as "Address rate limited".
+* Crawlers that are over the limit are no longer counted among the rate-limited addresses in the firewall overview and in the reports.
+* The scan no longer reports three kinds of harmless files as critical: the 404 stub that WPForms, BackWPup and other plugins write into their directories (only while it holds nothing but a status line), a core file in the site root such as wp-load.php that is requested directly (only while it matches the copy WordPress publishes), and compiled translations (.l10n.php) that hold only data after a language update. A modified or extended file in any of these places is still reported.
+* The Excluded paths page offers the generated files of Borlabs Cookie and of Avada's page builder as suggestions to tick. Neither is ever applied by itself.
+* A site with no alert address is now asked once, on the dashboard, the plugin list and the plugin's own screens: should critical findings be emailed, and to which address (the administrator address is proposed, in plain view). One click sets it; "No emails, thanks" is remembered. Nothing is switched on without that click, and a site that already has an address or another channel is not asked.
+* New setting "Send emails for" under Settings, Notifications: critical findings only, or critical and high (the previous behaviour, still the default). The question proposes critical only.
+* The notification email field said "Leave empty for admin email". That was never true: without an address no email is sent. The text now says so.
+* An excluded path now covers that directory and what lies below it, and nothing else. Until now a directory or file whose name merely began the same way was excluded with it.
+* The bot hints sent to your SilentShield account (only with that switch on) no longer include a bot claim that could not be checked, such as the genuine ClaudeBot and GPTBot, or a crawler over the rate limit. Only a disproven claim, a blocked request, a hit on the hidden form field and an address refused for sending too much are sent.
+
 = 3.8.4 =
 A scan that cannot continue because PHP is out of memory now says so, and stops instead of pausing for ever.
 

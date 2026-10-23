@@ -38,6 +38,7 @@ export const EVENT_TYPES = [
     'ip_block_crawler_released',
     'waf_blocked',
     'rate_limited',
+    'rate_limited_crawler',
     'rate_limited_404',
     'country_blocked',
     'login_failed',

@@ -523,8 +523,17 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
                 : null;
         }
 
-        // Anything else executing inside the installation is unusual by itself.
-        return $is_new
+        // Anything else executing inside the installation is unusual by itself —
+        // unless WordPress itself publishes that very file and it still matches.
+        //
+        // wp-load.php, wp-blog-header.php and the rest of the root are core, and
+        // a host's monitor, a loopback or a cron runner may well request one
+        // directly. The inventory only learns the root files after a core update
+        // that went through WordPress' own updater, so on an installation that
+        // was updated any other way every one of them is "new" and each request
+        // was reported as critical. The checksum answers from the other side: a
+        // modified copy does not match, and is reported exactly as before.
+        return $is_new && !$this->is_published_original($absolute_path)
             ? __('an unrecognised PHP file outside the usual directories', 'forge12-security')
             : null;
     }

@@ -107,6 +107,7 @@ delete_option('f12sec_ss_feed');
 delete_option('f12sec_ss_feed_meta');
 delete_option('f12sec_ss_feed_offset');
 delete_option('f12sec_ss_feed_failed');
+delete_option('f12sec_alert_prompt');
 
 // Written by the Pro add-on, cleaned up here as well as there: a site that
 // removes Pro by deleting its folder never runs Pro's uninstall, and the

@@ -194,9 +194,10 @@ final class SilentShield_Challenge
      * Only prints. Status code, no-cache headers and the end of the request
      * belong to the caller, which knows why the page is shown.
      *
+     * @param array{text?: string, code?: string, url?: string, label?: string} $unblock What to offer a person wrongly challenged; empty for nothing.
      * @return void
      */
-    public static function render(): void
+    public static function render(array $unblock = []): void
     {
         $lang    = str_replace('_', '-', (string) get_bloginfo('language'));
         $charset = (string) get_bloginfo('charset');

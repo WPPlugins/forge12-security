@@ -18,6 +18,7 @@ require_once __DIR__ . '/Extension_UI_Menu.php';
 require_once __DIR__ . '/Extension_UI_DashboardWidget.php';
 require_once __DIR__ . '/Extension_UI_Onboarding.php';
 require_once __DIR__ . '/Extension_UI_CronNotice.php';
+require_once __DIR__ . '/Extension_UI_AlertPrompt.php';
 
 /**
  * UI controller that manages the admin interface, menu registration, and asset enqueuing.
@@ -40,6 +41,7 @@ class ControllerUI extends BaseController
         $this->extensions['dashboard_widget'] = new Extension_UI_DashboardWidget($this);
         $this->extensions['onboarding'] = new Extension_UI_Onboarding($this);
         $this->extensions['cron_notice'] = new Extension_UI_CronNotice($this);
+        $this->extensions['alert_prompt'] = new Extension_UI_AlertPrompt($this);
 
         add_action('admin_enqueue_scripts', [$this, 'enqueue_assets']);
     }

@@ -172,8 +172,13 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             // Answering such a crawler with a real 429 and a Retry-After is
             // the right end state and needs the throttle path to actually
             // reach the client first; that is a separate step.
+            //
+            // Its own event type, not rate_limited: that one means an address
+            // that was refused, and a consumer that reads only the type (the
+            // reputation reports of the add-ons do, on purpose) must not take
+            // a proved crawler for a hostile one.
             if ('crawler' === $visitor_type) {
-                do_action('forge12_security/log', 'rate_limited', sprintf(
+                do_action('forge12_security/log', 'rate_limited_crawler', sprintf(
                     /* translators: 1: crawler name, 2: request count, 3: threshold */
                     __('Verified crawler over the limit, not blocked: %1$s (%2$d/%3$d requests)', 'forge12-security'),
                     (string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'),
@@ -186,7 +191,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                     'count'           => $count,
                     'threshold'       => $threshold,
                     'ip_hash'         => substr($ip_hash, 0, 12) . '...',
-                    'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited'),
+                    'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited_crawler'),
                 ]);
 
                 return;

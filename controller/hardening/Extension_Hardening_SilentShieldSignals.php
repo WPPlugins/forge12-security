@@ -37,14 +37,31 @@ class Extension_Hardening_SilentShieldSignals extends BaseControllerComponent
     /** Option holding the per-installation schedule offset. */
     public const OFFSET_OPTION = 'f12sec_ss_send_offset';
 
-    /** Log event types that become a bot hint, and the reason they carry. */
+    /**
+     * Log event types that become a bot hint, and the reason they carry.
+     *
+     * Only an event that says the visitor was refused or caught belongs here. The service takes a
+     * reason without asking what it came from, and this class reads only the type, so the type has
+     * to be unambiguous: bot_unverified is "could not be checked" (the genuine ClaudeBot and
+     * GPTBot land there) and rate_limited_crawler is a proved crawler over the limit. Neither is
+     * listed, and neither may be added.
+     */
     private const REASONS = [
         'waf_blocked'        => 'waf',
         'honeypot_triggered' => 'honeypot',
         'rate_limited'       => 'rate',
         'bot_blocked'        => 'verify',
-        'bot_unverified'     => 'verify',
     ];
+
+    /**
+     * The event types that become a hint, for the test that fixes the decision per type.
+     *
+     * @return array<string, string> Event type => reason.
+     */
+    public static function reported_types(): array
+    {
+        return self::REASONS;
+    }
 
     /** @var array<string, true> Kinds already queued in this request. */
     private static array $queued = [];

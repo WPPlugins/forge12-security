@@ -2499,7 +2499,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         // code in it is still a finding — which is the whole point, because
         // dropping a backdoor into a file everybody has learned to ignore is
         // an obvious move — and a stub called anything else is still a stub.
-        if (self::is_inert_php($absolute)) {
+        if (self::is_inert_php($absolute) || self::is_guard_stub_php($absolute)) {
             return;
         }
 
@@ -2638,6 +2638,98 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             }
 
             return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether a PHP file does nothing but answer "404 Not Found".
+     *
+     * The other directory-index stub. Many plugins write one into every
+     * directory they create, and not all of them write a comment: WPForms
+     * writes `header( $_SERVER['SERVER_PROTOCOL'] . ' 404 Not Found' );
+     * header( 'Status: 404 Not Found' );`, BackWPup something very like it.
+     * That is a statement, so is_inert_php() rightly says no — and the stub
+     * was then reported as critical on every installation that has the plugin.
+     *
+     * The exemption is a grammar, not a name and not a size. Every statement
+     * has to be a header() call whose whole value is a status line, an
+     * http_response_code() with a literal number, or exit/die — and the only
+     * variable allowed anywhere is $_SERVER['SERVER_PROTOCOL']. A header that
+     * sets a Location, a call that reads any other input, an include, an eval
+     * or one more statement of any kind makes the file an ordinary finding
+     * again, so a backdoor appended to a stub does not inherit the stub's
+     * excuse.
+     *
+     * @param string $absolute Absolute path to the file.
+     * @return bool True when the file is a 404 stub and nothing else.
+     * @since  3.8.6
+     */
+    private static function is_guard_stub_php(string $absolute): bool
+    {
+        if (!in_array(strtolower((string) pathinfo($absolute, PATHINFO_EXTENSION)), self::INERT_EXTENSIONS, true)) {
+            return false;
+        }
+
+        $size = @filesize($absolute);
+
+        if (false === $size || $size < 1 || $size > self::INERT_MAX_BYTES) {
+            return false;
+        }
+
+        $tokens = @token_get_all((string) @file_get_contents($absolute));
+
+        if (!is_array($tokens) || [] === $tokens) {
+            return false;
+        }
+
+        $code = '';
+
+        foreach ($tokens as $token) {
+            if (!is_array($token)) {
+                $code .= $token;
+                continue;
+            }
+
+            if (in_array($token[0], [T_COMMENT, T_DOC_COMMENT, T_WHITESPACE], true)) {
+                $code .= ' ';
+                continue;
+            }
+
+            // `<?= ` echoes, and text outside the tags is output.
+            if (T_OPEN_TAG_WITH_ECHO === $token[0] || (T_INLINE_HTML === $token[0] && '' !== trim((string) $token[1]))) {
+                return false;
+            }
+
+            $code .= $token[1];
+        }
+
+        $piece     = '(?:\'[^\'\\\\]*\'|"[^"\\\\$\{]*"|\$_SERVER\[\s*[\'"]SERVER_PROTOCOL[\'"]\s*\])';
+        $argument  = $piece . '(?:\s*\.\s*' . $piece . ')*';
+        $statement = '(?:header\(\s*' . $argument . '\s*\)|http_response_code\(\s*\d{3}\s*\)|(?:exit|die)(?:\(\s*\))?)\s*;';
+
+        if (1 !== preg_match('/^<\?php\s*(?:' . $statement . '\s*)+(?:\?>\s*)?$/i', trim($code))) {
+            return false;
+        }
+
+        // The shape is right; the value of every header() still has to be a status line.
+        if (!preg_match_all('/header\(\s*(' . $argument . ')\s*\)/i', $code, $calls)) {
+            return true; // Only http_response_code() or exit.
+        }
+
+        foreach ($calls[1] as $argument_text) {
+            preg_match_all('/' . $piece . '/', $argument_text, $parts);
+
+            $value = '';
+
+            foreach ($parts[0] as $part) {
+                $value .= '$' === $part[0] ? 'HTTP/1.1' : substr($part, 1, -1);
+            }
+
+            if (1 !== preg_match('/^(?:HTTP\/\d(?:\.\d)? \d{3}[ A-Za-z]*|Status: \d{3}[ A-Za-z]*)$/', $value)) {
+                return false;
+            }
         }
 
         return true;
@@ -3194,6 +3286,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
             if (!self::is_executable_name($file_info->getFilename())) {
                 $ignored++;
+                continue;
+            }
+
+            // A directory-index stub: nothing in it runs, or all it does is answer 404.
+            if (self::is_inert_php($file_info->getPathname()) || self::is_guard_stub_php($file_info->getPathname())) {
                 continue;
             }
 

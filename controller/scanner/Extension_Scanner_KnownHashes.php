@@ -147,6 +147,16 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
             return;
         }
 
+        // A compiled translation is rewritten by every language update, and the
+        // update does not go through the hook the inventory listens to when it
+        // is started from a remote tool, so these were reported as changed by
+        // the hundred. A file that is nothing but a literal array has no
+        // statement to be suspicious of; one that gains a call or a variable is
+        // no longer data and is reported like any other.
+        if (self::is_translation_data($relative_path, $absolute_path)) {
+            return;
+        }
+
         if (null === $this->recorded) {
             $this->recorded = $this->inventory_model()->all_hashes();
         }
@@ -170,6 +180,30 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
         if (count($this->changed) < self::MAX_REPORTED) {
             $this->changed[] = $relative_path;
         }
+    }
+
+    /**
+     * Whether a file is a compiled translation that holds nothing but data.
+     *
+     * @param string $relative_path Installation-relative path.
+     * @param string $absolute_path Absolute path on disk.
+     * @return bool
+     * @since  3.8.6
+     */
+    private static function is_translation_data(string $relative_path, string $absolute_path): bool
+    {
+        if (false === strpos($relative_path, '/languages/') || '.l10n.php' !== substr($relative_path, -9)) {
+            return false;
+        }
+
+        $size = @filesize($absolute_path);
+
+        // Large ones exist (WooCommerce); a file past this is not worth reading to excuse it.
+        if (false === $size || $size < 1 || $size > 8 * MB_IN_BYTES) {
+            return false;
+        }
+
+        return Extension_Scanner_Malware::is_literal_data((string) @file_get_contents($absolute_path));
     }
 
     /**
