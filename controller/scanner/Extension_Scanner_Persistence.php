@@ -1138,6 +1138,34 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
     }
 
     /**
+     * Is this the firewall loader Forge12 Security Pro put there itself?
+     *
+     * Extended Protection runs the firewall ahead of WordPress through exactly
+     * the directive this audit exists to be suspicious of, so installing it
+     * made the plugin report its own add-on as a backdoor: critical, "treat it
+     * as a backdoor". Only the one file, at the one place the add-on writes it,
+     * and only while it is really there. The same directive aimed anywhere else,
+     * or at that name once the file is gone, is still reported.
+     *
+     * @param string $path The value of auto_prepend_file or auto_append_file.
+     * @return bool True for the add-on's own loader.
+     * @since  3.9.2
+     */
+    private static function is_own_loader(string $path): bool
+    {
+        $own = Forge12_Security::getInstance()->data_dir_path('waf') . 'waf-loader.php';
+
+        if (!is_file($own)) {
+            return false;
+        }
+
+        $path = wp_normalize_path($path);
+        $own  = wp_normalize_path($own);
+
+        return $path === $own || (false !== realpath($path) && realpath($path) === realpath($own));
+    }
+
+    /**
      * Directives in a PHP configuration file that cause code to be loaded.
      *
      * Narrow on purpose. Upload limits, memory and opcache settings are what
@@ -1157,7 +1185,7 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
             foreach ($matches as $match) {
                 $value = trim($match[2], "\"'; \t");
 
-                if ('' !== $value && 'none' !== strtolower($value)) {
+                if ('' !== $value && 'none' !== strtolower($value) && !('auto_prepend_file' === strtolower($match[1]) && self::is_own_loader($value))) {
                     $found[] = $match[1] . '=' . $value;
                 }
             }

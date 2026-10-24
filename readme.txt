@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.1
+Stable tag: 3.9.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.2 =
+The scan no longer reports the firewall loader of Forge12 Security Pro as a backdoor, and the database record window no longer offers to delete a record before it has shown it.
+
+* The persistence check reports a .user.ini that tells PHP to load code on every request. When that line points at the loader Forge12 Security Pro itself wrote (Extended Protection), it is no longer reported, and only while that file exists. The same line aimed at any other file, or at that name once the file is gone, is still reported as before.
+* In the window that opens a database record, the "Delete record" button now appears only after the value has been loaded and is on screen.
+
 = 3.9.1 =
 Code kept in a database option that reads a request and acts on it is now reported as critical, and a database finding can be opened in full, edited and removed from the scan results.
 
@@ -281,6 +287,9 @@ A file the scan finds to be code that does not belong on the site is now refused
 * New hooks for add-ons: forge12_security/file_blocks/added and forge12_security/file_blocks/changed, and the filter forge12_security/scanner/root_files_allowed for file names in the site root that are not reported.
 
 == Upgrade Notice ==
+
+= 3.9.2 =
+The scan no longer calls the Pro firewall loader a backdoor, and the database record window shows the value before it offers to delete it.
 
 = 3.9.1 =
 A database option that reads a request and acts on it is now critical, and database findings can be opened in full, edited and removed.

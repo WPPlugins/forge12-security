@@ -114,7 +114,8 @@ const DatabaseRecordModal = ({ finding, onClose, onChanged }) => {
                         <button className="f12-btn" disabled={busy} onClick={() => { setMode('view'); setDraft(record.value || ''); }}>{__('Cancel', 'forge12-security')}</button>
                     </>
                 )}
-                {mode === 'view' && finding.can_remove && (
+                {/* Only once the value is on screen: removing a record nobody has looked at yet is exactly the click this must not invite. */}
+                {mode === 'view' && record && finding.can_remove && (
                     <button className="f12-btn f12-btn--danger" disabled={busy} onClick={() => setConfirm(true)}>{removeLabel}</button>
                 )}
             </div>
@@ -128,7 +129,7 @@ const DatabaseRecordModal = ({ finding, onClose, onChanged }) => {
                 isOpen
                 onClose={() => !busy && onClose()}
                 className="f12-modal--wide"
-                title={sprintf(__('Record: %s', 'forge12-security'), record?.label || finding.finding_detail || '')}
+                title={record ? sprintf(__('Record: %s', 'forge12-security'), record.label) : __('Loading the record …', 'forge12-security')}
                 actions={footer}
             >
                 {error && <p className="f12-text-danger">{error}</p>}

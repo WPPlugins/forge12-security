@@ -6,6 +6,12 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.2 =
+The scan no longer reports the firewall loader of Forge12 Security Pro as a backdoor, and the database record window no longer offers to delete a record before it has shown it.
+
+* The persistence check reports a .user.ini that tells PHP to load code on every request. When that line points at the loader Forge12 Security Pro itself wrote (Extended Protection), it is no longer reported, and only while that file exists. The same line aimed at any other file, or at that name once the file is gone, is still reported as before.
+* In the window that opens a database record, the "Delete record" button now appears only after the value has been loaded and is on screen.
+
 = 3.9.1 =
 Code kept in a database option that reads a request and acts on it is now reported as critical, and a database finding can be opened in full, edited and removed from the scan results.
 
