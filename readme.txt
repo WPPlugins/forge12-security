@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.8.6
+Stable tag: 3.9.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,29 +259,23 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
-= 3.8.6 =
-An add-on can now tell the SilentShield gate that a visitor is on a second list, and a search-engine crawler that has proved who it is and sends more requests than the rate limit allows is logged under its own entry. Nothing else changes for an installation without such an add-on.
+= 3.9.0 =
+A file the scan finds to be code that does not belong on the site is now refused when it is called, and a dropped file browser is recognised. Nothing is deleted or moved by this.
 
-* New filter forge12_security/silentshield/network_match. The gate asks it only when the account's list says nothing about the visitor, and it runs for this even where SilentShield itself is not set up.
-* A hit on a list of this kind is only ever a challenge, never a block. The mode, the exemptions (logged-in users, trusted addresses, REST, cron, verified crawlers) and the pass cookie apply as they do to the account's list. A malformed answer, or an add-on that fails, is ignored and the request goes through.
-* The challenge page offers a person who was challenged by mistake a code (network.<hash>) and a link to the page where the challenge can be lifted. The hash leaves the site only if that link is followed.
-* A verified crawler over the rate limit is logged as "Verified crawler over the rate limit (not blocked)" instead of "Address rate limited". It was never blocked; the log said "rate limited" all the same, and anything that counts those entries took it for a refused address. The audit log and the notification mail list it as before, and an address that is refused for sending too much is still logged as "Address rate limited".
-* Crawlers that are over the limit are no longer counted among the rate-limited addresses in the firewall overview and in the reports.
-* The scan no longer reports three kinds of harmless files as critical: the 404 stub that WPForms, BackWPup and other plugins write into their directories (only while it holds nothing but a status line), a core file in the site root such as wp-load.php that is requested directly (only while it matches the copy WordPress publishes), and compiled translations (.l10n.php) that hold only data after a language update. A modified or extended file in any of these places is still reported.
-* The Excluded paths page offers the generated files of Borlabs Cookie and of Avada's page builder as suggestions to tick. Neither is ever applied by itself.
-* A site with no alert address is now asked once, on the dashboard, the plugin list and the plugin's own screens: should critical findings be emailed, and to which address (the administrator address is proposed, in plain view). One click sets it; "No emails, thanks" is remembered. Nothing is switched on without that click, and a site that already has an address or another channel is not asked.
-* New setting "Send emails for" under Settings, Notifications: critical findings only, or critical and high (the previous behaviour, still the default). The question proposes critical only.
-* The notification email field said "Leave empty for admin email". That was never true: without an address no email is sent. The text now says so.
-* An excluded path now covers that directory and what lies below it, and nothing else. Until now a directory or file whose name merely began the same way was excluded with it.
-* The bot hints sent to your SilentShield account (only with that switch on) no longer include a bot claim that could not be checked, such as the genuine ClaudeBot and GPTBot, or a crawler over the rate limit. Only a disproven claim, a blocked request, a hit on the hidden form field and an address refused for sending too much are sent.
-
-= 3.8.4 =
-A scan that cannot continue because PHP is out of memory now says so, and stops instead of pausing for ever.
-
-* The log line for a pause because of memory names the memory ("Memory limit reached, 118 MB of 128 MB in use") instead of calling it an execution limit. Before, a site whose plugins already used most of the memory limit before the first step could start showed "Execution limit reached - scan will resume automatically" every few seconds and never got any further.
-* When the scan has paused three times in a row for memory without getting any further, it stops with a message that names the step and the figures and asks for a higher WP_MEMORY_LIMIT (256M is usually enough). A scan that gets further after each pause is not affected.
+* New block list. A file that is a critical finding and was never part of the installation is refused with "Blocked by Forge12 Security" when a request executes it: a script WordPress never shipped in the site root, wp-admin or wp-includes, executable code in uploads, or a file that matches a malware rule. The file itself is left where it is. A plugin's own endpoints and the entry points of WordPress are never listed.
+* The list is under Firewall, WAF Rules, "Blocked files". A block is lifted there with one click, from the entry in the log, or from the block page when you are signed in as an administrator. Lifting it remembers the file as it is; if its content changes, it is judged again. Ignoring the finding lifts it too.
+* This reaches requests that load WordPress. A file that brings its own code and never loads WordPress is outside what the plugin can see; Forge12 Security Pro refuses it before PHP runs it.
+* The site root and the uploads folder are now looked at every hour, not only by the daily scan. What is found is added to the scan results, put on the block list and logged as critical.
+* New setting "Block files the scan found to be foreign code" under Settings, File Guard. It is on by default.
+* An unknown script in the site root, wp-admin or wp-includes, and executable code in uploads and other data folders, are now shown as critical and offer Quarantine and Delete. Before, they were shown as low with no action.
+* A new behaviour rule recognises a stand-alone file browser that is protected by a password written into the file and hands out any file on request. It writes nothing, which is why no malware rule saw it.
+* OpenSSL's random seed file, .rnd, in the site root is no longer reported as an unknown file.
+* New hooks for add-ons: forge12_security/file_blocks/added and forge12_security/file_blocks/changed, and the filter forge12_security/scanner/root_files_allowed for file names in the site root that are not reported.
 
 == Upgrade Notice ==
+
+= 3.9.0 =
+A file the scan finds to be foreign code is now refused when called, and can be released with one click. A dropped file browser is recognised.
 
 = 3.8.6 =
 An add-on can now tell the gate about a second list, and a verified crawler over the rate limit is logged under its own event. Nothing is blocked differently.

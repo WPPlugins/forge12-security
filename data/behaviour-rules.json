@@ -149,5 +149,20 @@
             "check": "all_of_within",
             "window": 4000
         }
+    },
+    {
+        "name": "Backdoor - password-gated file browser over the whole server",
+        "category": "Backdoor",
+        "severity": "critical",
+        "why": "A single script that asks for a password written into it as plain text, then lists directories and hands out any file it is asked for, with a mode that reaches outside the site. It writes nothing, which is why no rule about malicious code sees it, but it is how wp-config.php and every other credential on the server leave it. No WordPress plugin ships its login as a literal inside one stand-alone file.",
+        "all_of": [
+            "/['\"]password['\"]\\s*=>\\s*['\"][^'\"\\r\\n]{1,64}['\"]/i",
+            "/\\$_SESSION\\s*\\[[^\\]]+\\]\\s*=\\s*true\\s*;/i",
+            "/\\bscandir\\s*\\(/i",
+            "/\\$_GET\\s*\\[\\s*['\"]download['\"]\\s*\\]/i",
+            "/\\$_GET\\s*\\[\\s*['\"]view['\"]\\s*\\]/i",
+            "/\\breadfile\\s*\\(/i",
+            "/Content-Disposition\\s*:\\s*attachment/i"
+        ]
     }
 ]

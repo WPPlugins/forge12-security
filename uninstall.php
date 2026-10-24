@@ -80,6 +80,9 @@ foreach ($f12sec_tables as $f12sec_table) {
 delete_option('f12_security_settings');
 delete_option('f12sec_rest_route_decisions');
 delete_option('f12_security_scan_exclusions');
+delete_option('f12_security_file_blocks');
+delete_option('f12_security_file_allowed');
+wp_clear_scheduled_hook('f12sec_root_watch');
 delete_option('f12_security_scan_exclusion_hints');
 delete_option('f12_security_scan_serial');
 delete_option('f12_security_version');

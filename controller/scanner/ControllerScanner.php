@@ -21,6 +21,7 @@ require_once __DIR__ . '/Extension_Scanner_Malware.php';
 require_once __DIR__ . '/Extension_Scanner_Vulnerability.php';
 require_once __DIR__ . '/Extension_Scanner_Database.php';
 require_once __DIR__ . '/Extension_Scanner_FileGuard.php';
+require_once __DIR__ . '/Extension_Scanner_FileBlock.php';
 require_once __DIR__ . '/Extension_Scanner_Persistence.php';
 require_once __DIR__ . '/Extension_Scanner_KnownHashes.php';
 require_once __DIR__ . '/Extension_Scanner_SignatureFeed.php';
@@ -53,6 +54,10 @@ class ControllerScanner extends BaseController
         $this->extensions['vulnerability'] = new Extension_Scanner_Vulnerability($this);
         $this->extensions['database'] = new Extension_Scanner_Database($this);
         $this->extensions['file_guard'] = new Extension_Scanner_FileGuard($this);
+
+        // Keeps a file the scan found to be foreign code from running, and looks
+        // at the root and uploads hourly instead of waiting for the daily scan.
+        $this->extensions['file_block'] = new Extension_Scanner_FileBlock($this);
         $this->extensions['persistence'] = new Extension_Scanner_Persistence($this);
         $this->extensions['known_hashes'] = new Extension_Scanner_KnownHashes($this);
         // Zieht Signaturen und Firewall-Regeln zwischen den Releases nach.

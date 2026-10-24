@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.8.6
+ * Version:           3.9.0
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.8.6');
+define('F12_SECURITY_VERSION', '3.9.0');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -902,6 +902,11 @@ class Forge12_Security extends BaseApp
             'file_guard_enabled'       => true,
             'file_guard_block'         => false,
 
+            // A file the scan found to be foreign code is refused when it is
+            // called. Only critical findings unknown to the installation are
+            // ever listed, so unlike file_guard_block this one is on.
+            'file_block_enabled'       => true,
+
             // Scanner sensitivity: minimal (critical only), standard
             // (critical + high) or thorough (everything plus the heuristic).
             'scanner_sensitivity'      => 'standard',
@@ -917,6 +922,12 @@ class Forge12_Security extends BaseApp
             // orphan too, so the old name described the wrong half and the
             // settings screen asked a question nobody could answer correctly.
             'auto_quarantine_signature' => false,
+
+            // A file the scan found to be foreign code (see file_block_enabled)
+            // is moved out of the document root as soon as it is listed. Off:
+            // some plugins include files from uploads, and moving one takes
+            // that feature offline until somebody restores it.
+            'auto_quarantine_foreign'  => false,
 
             // Behaviour matches are held to a different standard than signature
             // matches, and so get a different default. A signature describes how
@@ -1663,6 +1674,7 @@ class Forge12_Security extends BaseApp
         wp_clear_scheduled_hook('f12sec_vulnerability_scan');
         wp_clear_scheduled_hook('f12sec_malware_scan');
         wp_clear_scheduled_hook('f12sec_db_scan');
+        wp_clear_scheduled_hook('f12sec_root_watch');
         wp_clear_scheduled_hook(BotVerification::CRON_HOOK);
         wp_clear_scheduled_hook(Extension_Hardening_SilentShieldSignals::SEND_HOOK);
         wp_clear_scheduled_hook(Extension_Hardening_SilentShieldFeed::FETCH_HOOK);

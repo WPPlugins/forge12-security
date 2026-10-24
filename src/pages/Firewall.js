@@ -13,6 +13,7 @@ import { useSearchParams } from 'react-router-dom';
 import BotVerification from '../components/BotVerification';
 import Egress from '../components/Egress';
 import Shield from '../components/Shield';
+import FileBlocks from '../components/FileBlocks';
 import { ProBadge, ProUpsell } from '../components/ProBadge';
 import { formatStoredDate } from '../utils/datetime';
 
@@ -1057,6 +1058,8 @@ const Firewall = () => {
             )}
 
             {/* ===== WAF Rules ===== */}
+            {activeTab === 'waf-rules' && <FileBlocks />}
+
             {activeTab === 'waf-rules' && (
             <Card title={__('Score Thresholds', 'forge12-security')}>
                 <p className="f12-help-text" style={{ marginBottom: 16 }}>

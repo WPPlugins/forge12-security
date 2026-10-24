@@ -254,6 +254,26 @@ class Extension_REST_Scanner extends BaseControllerComponent
             ],
         ]);
 
+        // Files the scan found to be foreign code, and the way to lift the block on one.
+        register_rest_route($ns, '/scanner/file-blocks', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [$this, 'get_file_blocks'],
+                'permission_callback' => [$this, 'check_permission'],
+            ],
+        ]);
+
+        register_rest_route($ns, '/scanner/file-blocks/unblock', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'unblock_file'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'file' => ['type' => 'string', 'required' => true, 'sanitize_callback' => 'sanitize_text_field'],
+                ],
+            ],
+        ]);
+
         register_rest_route($ns, '/scanner/quarantine', [
             [
                 'methods'             => 'GET',
@@ -2406,6 +2426,71 @@ class Extension_REST_Scanner extends BaseControllerComponent
         $result = $malware_scanner->delete_file($absolute_path);
 
         return new \WP_REST_Response($result, $result['success'] ? 200 : 400);
+    }
+
+    /**
+     * The files on the block list.
+     *
+     * @param \WP_REST_Request $request The request.
+     * @return \WP_REST_Response Blocked files, newest first.
+     * @since  3.9.0
+     */
+    public function get_file_blocks(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $block = $this->file_block_extension();
+
+        if (!$block) {
+            return new \WP_REST_Response(['enabled' => false, 'items' => []], 200);
+        }
+
+        $items = [];
+
+        foreach ($block->blocks() as $file => $entry) {
+            $items[] = [
+                'file'   => (string) $file,
+                'since'  => (int) ($entry['since'] ?? 0),
+                'reason' => (string) ($entry['reason'] ?? ''),
+                'source' => (string) ($entry['source'] ?? 'scan'),
+                'exists' => is_file(PathMap::to_absolute((string) $file)),
+            ];
+        }
+
+        usort($items, static fn(array $a, array $b): int => $b['since'] <=> $a['since']);
+
+        return new \WP_REST_Response(['enabled' => $block->enabled(), 'items' => $items], 200);
+    }
+
+    /**
+     * Lift the block on a file.
+     *
+     * @param \WP_REST_Request $request Carries 'file', the path relative to the installation.
+     * @return \WP_REST_Response Whether a block was lifted.
+     * @since  3.9.0
+     */
+    public function unblock_file(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $block = $this->file_block_extension();
+        $file  = (string) $request->get_param('file');
+
+        if (!$block || !$block->unblock($file)) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => __('This file is not on the block list.', 'forge12-security'),
+            ], 404);
+        }
+
+        return new \WP_REST_Response([
+            'success' => true,
+            'message' => __('The block was lifted.', 'forge12-security'),
+        ], 200);
+    }
+
+    private function file_block_extension(): ?Extension_Scanner_FileBlock
+    {
+        $controller = Forge12_Security::getInstance()->get_controller(ControllerScanner::class);
+        $extension  = $controller ? $controller->get_extension('file_block') : null;
+
+        return $extension instanceof Extension_Scanner_FileBlock ? $extension : null;
     }
 
     /**

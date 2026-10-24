@@ -27,6 +27,18 @@ const getSeverity = (status) => {
     }
 };
 
+// A script WordPress never shipped, lying in the installation root or in
+// wp-admin / wp-includes, is code with no business there. The place settles it,
+// whatever the code turns out to do, so it is judged and offered the same
+// actions as a file whose content matched a rule. Packages under wp-content stay
+// as they were: a premium add-on legitimately brings files its author never listed.
+// Executable code in a directory that should only hold data (uploads, cache) is
+// judged the same way: nothing publishes a list of what a media library contains.
+const isForeignCode = (item) => item.matched_kind === 'data_dir_exec'
+    || (item.matched_kind === 'unpublished' && !(item.file_path || '').includes('wp-content/'));
+
+const severityOf = (item) => getSeverity(isForeignCode(item) ? 'suspicious' : item.status);
+
 const getFileType = (path) => {
     if (path.includes('wp-content/plugins/')) return __('Plugin', 'forge12-security');
     if (path.includes('wp-content/themes/')) return __('Theme', 'forge12-security');
@@ -328,8 +340,8 @@ const Scanner = () => {
                 const dbItems = (dbData.items || dbData || []).filter((i) => i.status === 'new').map(mapDbItem);
                 const severityOrder = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
                 const merged = [...fileItems, ...vulnItems, ...dbItems].sort((a, b) => {
-                    const sa = severityOrder[a._severity?.level || getSeverity(a.status).level] ?? 4;
-                    const sb = severityOrder[b._severity?.level || getSeverity(b.status).level] ?? 4;
+                    const sa = severityOrder[a._severity?.level || severityOf(a).level] ?? 4;
+                    const sb = severityOrder[b._severity?.level || severityOf(b).level] ?? 4;
                     if (sa !== sb) return sa - sb;
                     const da = parseStoredDate(a._date || a.last_scanned || a.created_at) || new Date(0);
                     const db = parseStoredDate(b._date || b.last_scanned || b.created_at) || new Date(0);
@@ -737,7 +749,7 @@ const Scanner = () => {
     // --- Render Helpers ---
 
     const renderFileItem = (item) => {
-        const severity = getSeverity(item.status);
+        const severity = severityOf(item);
         const fileType = getFileType(item.file_path);
         const isExpanded = expandedId === item._id;
         const isQuarantining = actionLoading[item.id] === 'quarantine';
@@ -749,7 +761,7 @@ const Scanner = () => {
                 <div className="f12-result-item__row">
                     <div className="f12-result-item__icon"><IconFile /></div>
                     <div className="f12-result-item__content">
-                        <div className="f12-result-item__desc">{getFileDescription(item.status, item.file_path)}</div>
+                        <div className="f12-result-item__desc">{getFileDescription(isForeignCode(item) ? 'suspicious' : item.status, item.file_path)}</div>
                         <div className="f12-result-item__type">{sprintf(__('Type: %s', 'forge12-security'), fileType)}</div>
                     </div>
                     <div className="f12-result-item__meta">
@@ -762,7 +774,7 @@ const Scanner = () => {
                         {canRepair(item.status) && typeof RepairAction === 'function' && (
                             <RepairAction item={item} confirm={setConfirmAction} onDone={refreshAfterRepair} Icon={IconRepair} />
                         )}
-                        {item.status === 'suspicious' && (
+                        {(item.status === 'suspicious' || isForeignCode(item)) && (
                             <>
                                 <button className="f12-result-action" onClick={() => setConfirmAction({ message: sprintf(/* translators: %s: file path */ __('Move "%s" to encrypted quarantine? The original file will be removed and an encrypted copy is kept.', 'forge12-security'), item.file_path), action: () => handleQuarantine(item.id) })} disabled={isQuarantining || isDeleting} title={__('Quarantine', 'forge12-security')}>
                                     {isQuarantining ? <span className="f12-spinner" /> : <IconQuarantine />}<span className="f12-result-action__label">{__('QUARANTINE', 'forge12-security')}</span>

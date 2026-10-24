@@ -2026,7 +2026,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * @since 3.3.34
      */
     private const ROOT_STRANGERS_ALLOWED = [
-        '.htaccess', '.user.ini', 'php.ini', '.ftpquota', '.well-known',
+        '.htaccess', '.user.ini', 'php.ini', '.ftpquota', '.well-known', '.rnd',
         'robots.txt', 'favicon.ico', 'favicon.png', 'ads.txt', 'app-ads.txt',
         'sitemap.xml', 'sitemap_index.xml', 'sitemap.xml.gz', 'humans.txt',
         'wp-config.php', 'wp-config-sample.php', 'liesmich.html', 'readme.html',

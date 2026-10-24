@@ -536,6 +536,13 @@ const Settings = () => {
                     description={__('Answers such a request with 403 rather than logging it.', 'forge12-security')}
                     hint={__('Some plugins expose their own PHP endpoints. Turning this on without knowing whether yours do can take a working feature offline. Leave it off until the log has been quiet for a while.', 'forge12-security')}
                 />
+                <Toggle
+                    checked={localSettings.file_block_enabled !== false}
+                    onChange={(v) => handleChange('file_block_enabled', v)}
+                    label={__('Block files the scan found to be foreign code', 'forge12-security')}
+                    description={__('A file that is a critical finding and not part of this installation is refused when it is called, and listed under Firewall, WAF Rules, where the block can be lifted. Also runs an hourly check of the installation root and the uploads folder.', 'forge12-security')}
+                    hint={__('Only such files are ever listed, never the endpoint of a plugin, so this is safe to leave on. It reaches requests that load WordPress.', 'forge12-security')}
+                />
                 <p className="f12-help-text" style={{ marginTop: 12, marginBottom: 0 }}>
                     {__('How far this reaches depends on Extended Protection, under Firewall. Without it, File Guard only sees files that load WordPress — which most dropped shells do, because they want the database. A shell that brings its own code and needs nothing from WordPress runs without this ever getting a turn. With Extended Protection installed, PHP runs the check before WordPress starts, and a file executing from your uploads directory or from wp-includes is caught whether it loads WordPress or not.', 'forge12-security')}
                 </p>
@@ -567,6 +574,13 @@ const Settings = () => {
                     label={__('Quarantine files identified by how they are written', 'forge12-security')}
                     description={__('Move a file out of the document root when it matches a critical signature, has no published original, and sits outside every installed plugin and theme.', 'forge12-security')}
                     hint={__('Off by default, and the reason is measured: nine of ten signature findings on the installation this was tested against were false. A signature describes how a file is written, and ordinary code — a file manager, a hosting tool, a caching plugin — is often written the same way. Both switches require the file to belong to nothing installed; what separates them is the kind of evidence, which is why this one is named for it.', 'forge12-security')}
+                />
+                <Toggle
+                    checked={!!localSettings.auto_quarantine_foreign}
+                    onChange={(v) => handleChange('auto_quarantine_foreign', v)}
+                    label={__('Quarantine files the scan found to be foreign code', 'forge12-security')}
+                    description={__('Move a file out of the document root as soon as it is put on the block list: a script in the installation root that WordPress never shipped, or executable code where only data belongs.', 'forge12-security')}
+                    hint={__('Off by default. Some plugins include files from the uploads folder, and moving one takes its feature offline until the file is restored from the quarantine. The block list already refuses requests to the file; this removes it as well.', 'forge12-security')}
                 />
                 <p className="f12-text-secondary" style={{ marginBottom: 0, marginTop: 12 }}>
                     {__('Nothing is ever deleted automatically, and a heuristic finding alone never triggers a response — it is a hint, not a verdict.', 'forge12-security')}

@@ -86,6 +86,7 @@ const Logs = () => {
     const [secLoading, setSecLoading] = useState(true);
     const [secTableLoading, setSecTableLoading] = useState(false);
     const [blockingIP, setBlockingIP] = useState(null);
+    const [unblockingFile, setUnblockingFile] = useState(null);
 
     // Audit logs state
     const [auditLogs, setAuditLogs] = useState({ items: [], total: 0 });
@@ -120,6 +121,24 @@ const Logs = () => {
             }
         }
     }, [secPage, secFilters, activeTab]);
+
+    // The file a log entry is about, when the entry says one was blocked.
+    const blockedFileOf = (row) => {
+        if (row.event_type !== 'file_blocked' && row.event_type !== 'file_block_hit') return '';
+        let details = row.details;
+        if (typeof details === 'string') { try { details = JSON.parse(details); } catch (e) { details = null; } }
+        return details && typeof details.file === 'string' ? details.file : '';
+    };
+
+    const unblockFile = async (file) => {
+        setUnblockingFile(file);
+        try {
+            await post('/scanner/file-blocks/unblock', { file });
+            showToast(__('The block was lifted.', 'forge12-security'));
+        } catch (err) {
+            showToast(err?.message || __('This file is not on the block list.', 'forge12-security'), 'warning');
+        } finally { setUnblockingFile(null); }
+    };
 
     const blockIP = async (ipHash) => {
         setBlockingIP(ipHash);
@@ -182,7 +201,15 @@ const Logs = () => {
         { key: 'ip_hash', label: __('IP', 'forge12-security'), width: '120px', render: (v) => v ? v.substring(0, 12) + '...' : '-' },
         {
             key: 'actions', label: '', width: '150px',
-            render: (_, row) => row.ip_hash ? (
+            render: (_, row) => blockedFileOf(row) ? (
+                <div className="f12-btn-group">
+                    <button className="f12-btn f12-btn--small" disabled={unblockingFile === blockedFileOf(row)}
+                        onClick={() => setConfirmAction({ message: sprintf(__('Lift the block on "%s"? Requests to it will run again.', 'forge12-security'), blockedFileOf(row)), action: () => unblockFile(blockedFileOf(row)) })}>
+                        {unblockingFile === blockedFileOf(row) && <span className="f12-spinner" />}
+                        {__('Lift block', 'forge12-security')}
+                    </button>
+                </div>
+            ) : row.ip_hash ? (
                 <div className="f12-btn-group">
                     <button className="f12-btn f12-btn--small" onClick={() => setWhoisHash(row.ip_hash)} title={__('WHOIS Lookup', 'forge12-security')}>
                         {__('WHOIS', 'forge12-security')}
