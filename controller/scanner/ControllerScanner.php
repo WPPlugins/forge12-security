@@ -22,6 +22,7 @@ require_once __DIR__ . '/Extension_Scanner_Vulnerability.php';
 require_once __DIR__ . '/Extension_Scanner_Database.php';
 require_once __DIR__ . '/Extension_Scanner_FileGuard.php';
 require_once __DIR__ . '/Extension_Scanner_FileBlock.php';
+require_once __DIR__ . '/DatabaseRecord.php';
 require_once __DIR__ . '/Extension_Scanner_Persistence.php';
 require_once __DIR__ . '/Extension_Scanner_KnownHashes.php';
 require_once __DIR__ . '/Extension_Scanner_SignatureFeed.php';

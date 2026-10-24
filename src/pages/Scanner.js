@@ -7,6 +7,7 @@ import Modal from '../components/Modal';
 import ScanProgress from '../components/ScanProgress';
 import CodeViewer from '../components/CodeViewer';
 import DiffView from '../components/DiffView';
+import DatabaseRecordModal from '../components/DatabaseRecordModal';
 import { showToast } from '../components/Toast';
 import AttackSurface from '../components/AttackSurface';
 import UpdateGuard from '../components/UpdateGuard';
@@ -258,6 +259,8 @@ const Scanner = () => {
     const [diffLoading, setDiffLoading] = useState({});
     const [actionLoading, setActionLoading] = useState({});
     const [viewModal, setViewModal] = useState(null);
+    // The database finding whose record is open in full.
+    const [dbRecord, setDbRecord] = useState(null);
     const [confirmAction, setConfirmAction] = useState(null);
     const [confirmLoading, setConfirmLoading] = useState(false);
     const [exportOpen, setExportOpen] = useState(false);
@@ -950,6 +953,11 @@ const Scanner = () => {
                         <div className={`f12-result-item__severity f12-result-item__severity--${item._severity.level}`}><span className="f12-result-item__severity-dot" />{item._severity.label}</div>
                     </div>
                     <div className="f12-result-item__actions">
+                        {item.can_edit && (
+                            <button className="f12-result-action" onClick={() => setDbRecord(item)} title={__('View the whole record', 'forge12-security')}>
+                                <IconFile /><span className="f12-result-action__label">{__('VIEW', 'forge12-security')}</span>
+                            </button>
+                        )}
                         <button className="f12-result-action" onClick={() => handleIgnoreDbFinding(item.id)} disabled={isIgnoring} title={__('Ignore', 'forge12-security')}>
                             {isIgnoring ? <span className="f12-spinner" /> : <IconIgnore />}<span className="f12-result-action__label">{__('IGNORE', 'forge12-security')}</span>
                         </button>
@@ -980,6 +988,13 @@ const Scanner = () => {
                         )}
                         {!item.what_it_means && (
                             <p className="f12-result-item__detail-info">{__('Suspicious content was detected in the database. Review the record and remove or clean the malicious data if confirmed.', 'forge12-security')}</p>
+                        )}
+                        {item.can_edit && (
+                            <p className="f12-result-item__detail-info">
+                                <button className="f12-btn f12-btn--secondary" onClick={() => setDbRecord(item)}>
+                                    {__('View the whole record', 'forge12-security')}
+                                </button>
+                            </p>
                         )}
                         {item.record_link && (
                             <p className="f12-result-item__detail-info">
@@ -1382,6 +1397,14 @@ const Scanner = () => {
             {!loading && <RuleFeed />}
 
             {/* View File / Diff Modal */}
+            {dbRecord && (
+                <DatabaseRecordModal
+                    finding={dbRecord}
+                    onClose={() => setDbRecord(null)}
+                    onChanged={() => { setExpandedId(null); Promise.all([loadResults(), loadSummary()]); }}
+                />
+            )}
+
             <Modal isOpen={!!viewModal} onClose={() => setViewModal(null)} className="f12-modal--wide" title={viewModal?.type === 'diff' ? sprintf(__('Differences: %s', 'forge12-security'), viewModal?.item?.file_path || '') : sprintf(__('File: %s', 'forge12-security'), viewModal?.item?.file_path || '')} actions={<button className="f12-btn" onClick={() => setViewModal(null)}>{__('Close', 'forge12-security')}</button>}>
                 {viewModal?.type === 'file' && <CodeViewer content={viewModal.content} filePath={viewModal.item.file_path} showSuspicious={viewModal.item.status === 'suspicious' || viewModal.item.status === 'modified' || viewModal.item.status === 'added'} signatureMatches={viewModal.signatureMatches || []} />}
                 {viewModal?.type === 'diff' && (viewModal.original && viewModal.current ? <DiffView oldContent={viewModal.original} newContent={viewModal.current} oldTitle={__('Original', 'forge12-security')} newTitle={__('Current', 'forge12-security')} /> : <p className="f12-text-secondary">{__('No differences available.', 'forge12-security')}</p>)}

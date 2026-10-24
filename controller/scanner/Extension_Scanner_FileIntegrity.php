@@ -2035,6 +2035,25 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     ];
 
     /**
+     * Is this a file in the installation root that belongs to somebody other than WordPress, and is not code?
+     *
+     * The same list the unknown-file walk uses, offered to the other checks that
+     * would otherwise report one of its members under a different name — the
+     * persistence audit calling an allowed `.rnd` a file that "came back".
+     *
+     * @param string $relative Installation-relative path.
+     * @return bool True for a top-level file on the allowed list.
+     * @since  3.9.1
+     */
+    public static function is_allowed_root_file(string $relative): bool
+    {
+        $relative = ltrim(str_replace('\\', '/', $relative), '/');
+
+        return false === strpos($relative, '/')
+            && in_array(strtolower($relative), array_map('strtolower', self::ROOT_STRANGERS_ALLOWED), true);
+    }
+
+    /**
      * Which directories the unknown-file walk can judge from the core manifest.
      *
      * Long read as "wp-admin and wp-includes", which is less than the manifest

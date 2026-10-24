@@ -404,6 +404,38 @@ class Extension_REST_Scanner extends BaseControllerComponent
             ],
         ]);
 
+// The record a database finding is about: read all of it, replace it, remove it.
+        register_rest_route($ns, '/scanner/database/(?P<id>\\d+)/record', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [$this, 'get_database_record'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                ],
+            ],
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'update_database_record'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'id'    => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                    'value' => ['type' => 'string', 'required' => true],
+                ],
+            ],
+        ]);
+
+        register_rest_route($ns, '/scanner/database/(?P<id>\\d+)/remove', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'remove_database_record'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                ],
+            ],
+        ]);
+
         register_rest_route($ns, '/scanner/database/ignore/(?P<id>\d+)', [
             [
                 'methods'             => 'POST',
@@ -2585,6 +2617,9 @@ class Extension_REST_Scanner extends BaseControllerComponent
                 'what_it_means'  => $explanation['what'] ?? '',
                 'what_to_do'     => $explanation['next'] ?? '',
                 'record_link'    => $this->record_link($table, $record_id),
+                'can_edit'       => DatabaseRecord::abilities(DatabaseRecord::locate($table, $record_id))['edit'],
+                'can_remove'     => DatabaseRecord::abilities(DatabaseRecord::locate($table, $record_id))['remove'],
+                'remove_label'   => DatabaseRecord::abilities(DatabaseRecord::locate($table, $record_id))['remove_label'],
                 'severity'       => $item->get_property_value('severity'),
                 'status'         => $item->get_property_value('status'),
                 'occurrences'    => (int) $item->get_property_value('occurrences', 1),
@@ -2700,6 +2735,115 @@ class Extension_REST_Scanner extends BaseControllerComponent
             'id'      => $id,
         ], 200);
     }
+    /**
+     * Where the record behind a database finding lives.
+     *
+     * @param int $id Finding id.
+     * @return array{finding: object, location: array}|\WP_REST_Response The finding and its location, or the answer to send instead.
+     * @since  3.9.1
+     */
+    private function database_record_target(int $id)
+    {
+        $model   = new Model_DatabaseFinding(Forge12_Security::getInstance());
+        $finding = $model->get_by_id($id);
+
+        if (!$finding) {
+            return new \WP_REST_Response(['message' => __('Finding not found.', 'forge12-security')], 404);
+        }
+
+        $location = DatabaseRecord::locate(
+            (string) $finding->get_property_value('table_name'),
+            (int) $finding->get_property_value('record_id')
+        );
+
+        if (null === $location) {
+            return new \WP_REST_Response(['message' => __('This kind of record cannot be opened from here.', 'forge12-security')], 400);
+        }
+
+        return ['finding' => $finding, 'location' => $location];
+    }
+
+    /**
+     * The whole value of the record a database finding is about.
+     *
+     * @param \WP_REST_Request $request Carries 'id', the finding.
+     * @return \WP_REST_Response The value and where the scan's rules match inside it.
+     * @since  3.9.1
+     */
+    public function get_database_record(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $target = $this->database_record_target((int) $request->get_param('id'));
+
+        if ($target instanceof \WP_REST_Response) {
+            return $target;
+        }
+
+        $record = DatabaseRecord::read($target['location']);
+
+        if (null === $record) {
+            return new \WP_REST_Response(['message' => __('This record no longer exists.', 'forge12-security')], 404);
+        }
+
+        return new \WP_REST_Response($record + [
+            'kind'      => $target['location']['kind'],
+            'table'     => $target['location']['table'],
+            'record_id' => $target['location']['id'],
+            'column'    => $target['location']['column'],
+            'max_bytes' => DatabaseRecord::MAX_BYTES,
+        ], 200);
+    }
+
+    /**
+     * Replace the value of the record a database finding is about.
+     *
+     * @param \WP_REST_Request $request Carries 'id' and the new 'value'.
+     * @return \WP_REST_Response Whether it was saved.
+     * @since  3.9.1
+     */
+    public function update_database_record(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $target = $this->database_record_target((int) $request->get_param('id'));
+
+        if ($target instanceof \WP_REST_Response) {
+            return $target;
+        }
+
+        // Raw, on purpose: this is the stored value as it is, and sanitising it
+        // would change what the operator is looking at.
+        $value = (string) $request->get_param('value');
+        $done  = DatabaseRecord::update($target['location'], wp_unslash($value));
+
+        if (is_wp_error($done)) {
+            return new \WP_REST_Response(['message' => $done->get_error_message()], (int) ($done->get_error_data()['status'] ?? 400));
+        }
+
+        return new \WP_REST_Response(['success' => true, 'message' => __('The record was saved. The previous value was kept.', 'forge12-security')], 200);
+    }
+
+    /**
+     * Remove the record a database finding is about.
+     *
+     * @param \WP_REST_Request $request Carries 'id', the finding.
+     * @return \WP_REST_Response Whether it was removed.
+     * @since  3.9.1
+     */
+    public function remove_database_record(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $target = $this->database_record_target((int) $request->get_param('id'));
+
+        if ($target instanceof \WP_REST_Response) {
+            return $target;
+        }
+
+        $done = DatabaseRecord::remove($target['location']);
+
+        if (is_wp_error($done)) {
+            return new \WP_REST_Response(['message' => $done->get_error_message()], (int) ($done->get_error_data()['status'] ?? 400));
+        }
+
+        return new \WP_REST_Response(['success' => true, 'message' => __('The record was removed.', 'forge12-security')], 200);
+    }
+
     /**
      * The feed extension, or null when the scanner did not register it.
      *

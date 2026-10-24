@@ -1066,6 +1066,19 @@ class Extension_Scanner_Database extends BaseControllerComponent
     {
         return [
             [
+                // The shape of a command channel: something a visitor sends is
+                // decoded and then used — to build a request, to run, to be
+                // unserialized. Nothing a settings screen stores does that, and
+                // it is what a backdoor kept in an option looks like, waiting
+                // for whatever loads the option to run it.
+                'name'     => 'Request data decoded and used in a setting',
+                'pattern'  => '/\b(?:json_decode|unserialize|eval|assert|gzinflate|gzuncompress)\s*\(\s*'
+                    . '(?:base64_decode|str_rot13|gzinflate|rawurldecode|hex2bin)\s*\(\s*'
+                    . '\$_(?:SERVER|REQUEST|POST|GET|COOKIE)\b/i',
+                'severity' => 'critical',
+                'category' => 'code_injection',
+            ],
+            [
                 'name'     => 'eval() in database',
                 'pattern'  => '/\beval\s*\(/i',
                 'severity' => 'high',

@@ -421,6 +421,15 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
             }
 
             $malware = 'suspicious' === $entry['was'];
+
+            // A file that was only ever "unknown" and sits on the list of root
+            // files that are not code (OpenSSL's .rnd is rewritten whenever
+            // something generates a key) is not a returned file. Anything that
+            // matched a malware rule keeps being reported.
+            if (!$malware && Extension_Scanner_FileIntegrity::is_allowed_root_file($relative)) {
+                continue;
+            }
+
             $mtime = @filemtime($absolute);
 
             $findings[] = [

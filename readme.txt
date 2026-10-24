@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.0
+Stable tag: 3.9.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,14 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.1 =
+Code kept in a database option that reads a request and acts on it is now reported as critical, and a database finding can be opened in full, edited and removed from the scan results.
+
+* An option that decodes something a visitor sends and then uses it (for example json_decode(base64_decode($_SERVER[...]))) is reported as critical. It used to appear only as "base64_decode() in database", medium.
+* Every database finding about an option, a post or a comment has a "View" button. It opens the whole stored value, with the passage the scan objected to highlighted. Until now only a short excerpt was shown, cut off on both sides.
+* From there the value can be edited, or the record removed: an option is deleted, a post or comment is moved to the trash. The previous value of an edited or deleted option is kept. A value that was only shown in part cannot be edited, serialized data is saved only while it still unserializes, and an option WordPress needs to load cannot be deleted from here.
+* A file such as OpenSSL's .rnd in the site root is no longer listed under "Files that came back" after it was reported once.
+
 = 3.9.0 =
 A file the scan finds to be code that does not belong on the site is now refused when it is called, and a dropped file browser is recognised. Nothing is deleted or moved by this.
 
@@ -273,6 +281,9 @@ A file the scan finds to be code that does not belong on the site is now refused
 * New hooks for add-ons: forge12_security/file_blocks/added and forge12_security/file_blocks/changed, and the filter forge12_security/scanner/root_files_allowed for file names in the site root that are not reported.
 
 == Upgrade Notice ==
+
+= 3.9.1 =
+A database option that reads a request and acts on it is now critical, and database findings can be opened in full, edited and removed.
 
 = 3.9.0 =
 A file the scan finds to be foreign code is now refused when called, and can be released with one click. A dropped file browser is recognised.
