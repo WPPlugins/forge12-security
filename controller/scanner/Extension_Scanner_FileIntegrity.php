@@ -2291,7 +2291,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * @return string[] Normalised absolute prefixes, each with a trailing slash.
      * @since  3.3.34
      */
-    private static function data_dir_exclusions(): array
+    public static function data_dir_exclusions(): array
     {
         $norm = static function (string $path): string {
             return rtrim(str_replace('\\', '/', $path), '/') . '/';
@@ -2324,6 +2324,46 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
          * @since 3.3.34
          */
         return (array) apply_filters('forge12_security/scanner/data_dir_exclusions', $exclusions);
+    }
+
+    /**
+     * Whether the location rule has nothing to say about a PHP file in a data directory.
+     *
+     * The one decision both walks share: the full scan and the hourly look at
+     * uploads. They used to carry their own copies of it, and the hourly one
+     * had none of it, so this plugin's own WAF loader — PHP, in uploads, not a
+     * stub — was reported and put on the block list by the check that exists to
+     * protect it. Whatever is decided here applies to both or to neither.
+     *
+     * Three things make a file expected. It lies in a directory this plugin
+     * works in (see data_dir_exclusions()). It holds nothing that could run:
+     * WordPress and a good part of the plugin ecosystem drop
+     * `<?php // Silence is golden.` into every directory they create, and
+     * reported once per stub that is dozens of messages about nothing. Or it
+     * does nothing but answer 404. The stubs are decided on the token stream
+     * rather than the name, so an index.php with code in it is still a
+     * finding — dropping a backdoor into a file everybody has learned to
+     * ignore is an obvious move.
+     *
+     * The operator's own list is not asked here; each caller asks it first,
+     * with the path shape it already has.
+     *
+     * @param string        $absolute   Absolute path with forward slashes.
+     * @param string[]|null $exclusions Prefixes from data_dir_exclusions(); looked up when null.
+     * @return bool True when the file is not a finding.
+     * @since  3.9.3
+     */
+    public static function is_expected_in_data_dir(string $absolute, ?array $exclusions = null): bool
+    {
+        $absolute = str_replace('\\', '/', $absolute);
+
+        foreach ($exclusions ?? self::data_dir_exclusions() as $prefix) {
+            if (0 === strpos($absolute . '/', $prefix) || 0 === strpos($absolute, $prefix)) {
+                return true;
+            }
+        }
+
+        return self::is_inert_php($absolute) || self::is_guard_stub_php($absolute);
     }
 
     /**
@@ -2500,25 +2540,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $absolute = str_replace('\\', '/', (string) $file_info->getPathname());
 
-        foreach ($exclusions as $prefix) {
-            if (0 === strpos($absolute . '/', $prefix) || 0 === strpos($absolute, $prefix)) {
-                return;
-            }
-        }
-
-        // A file with nothing in it that can run is not executable code, and
-        // the directory-index stub is why that distinction earns its keep:
-        // WordPress and a good part of the plugin ecosystem drop
-        // `<?php // Silence is golden.` into every directory they create, so
-        // on an ordinary installation this rule's loudest finding is a file
-        // written to be empty. Reported once per stub and mailed once per
-        // finding, that is dozens of messages about nothing.
-        //
-        // Decided on the token stream rather than the name: an index.php with
-        // code in it is still a finding — which is the whole point, because
-        // dropping a backdoor into a file everybody has learned to ignore is
-        // an obvious move — and a stub called anything else is still a stub.
-        if (self::is_inert_php($absolute) || self::is_guard_stub_php($absolute)) {
+        if (self::is_expected_in_data_dir($absolute, $exclusions)) {
             return;
         }
 

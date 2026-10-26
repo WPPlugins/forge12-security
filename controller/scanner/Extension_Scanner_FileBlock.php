@@ -434,6 +434,8 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         $inventory = $this->inventory();
         $seen      = [];
 
+        $this->release_expected($model);
+
         foreach (['suspicious', 'added'] as $status) {
             for ($offset = 0; $offset < 4000; $offset += 200) {
                 $rows = $model->get_by_status($status, 200, $offset);
@@ -484,6 +486,49 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
     }
 
     /**
+     * Take back what an earlier version listed for being in a place it should not have judged.
+     *
+     * Before 3.9.3 the hourly look reported this plugin's own WAF loader as
+     * code in a data directory and blocked it. The walks no longer do, but the
+     * entry and the finding they left stay until somebody removes them, and a
+     * blocked loader is a firewall that does not load. Only entries judged by
+     * location are looked at: a file that matched a malware rule stays listed
+     * wherever it lies.
+     *
+     * @param Model_FileChecksum $model The findings store.
+     * @return void
+     * @since  3.9.3
+     */
+    private function release_expected(Model_FileChecksum $model): void
+    {
+        $blocks     = $this->blocks();
+        $exclusions = Extension_Scanner_FileIntegrity::data_dir_exclusions();
+        $changed    = false;
+
+        foreach ($blocks as $relative => $entry) {
+            $row = $model->get_by_path($relative);
+
+            if (!$row || 'data_dir_exec' !== (string) $row->get_property_value('matched_kind')) {
+                continue;
+            }
+
+            $absolute = wp_normalize_path(PathMap::to_absolute($relative));
+
+            if (!is_file($absolute) || !Extension_Scanner_FileIntegrity::is_expected_in_data_dir($absolute, $exclusions)) {
+                continue;
+            }
+
+            unset($blocks[$relative]);
+            $model->delete_by_path($relative);
+            $changed = true;
+        }
+
+        if ($changed) {
+            $this->store($blocks);
+        }
+    }
+
+    /**
      * Is this finding one that should be blocked?
      *
      * @param string                          $relative  The file.
@@ -504,7 +549,9 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         }
 
         if ('data_dir_exec' === $kind) {
-            return true;
+            // The same question the walk asked, so a finding recorded before
+            // it knew the answer does not put the file back on the list.
+            return !Extension_Scanner_FileIntegrity::is_expected_in_data_dir(PathMap::to_absolute($relative));
         }
 
         if ('unpublished' === $kind) {
@@ -559,6 +606,8 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         }
 
         $found = [];
+
+        $this->release_expected(new Model_FileChecksum(Forge12_Security::getInstance()));
 
         foreach ($this->root_candidates() as $relative) {
             $found[$relative] = 'unpublished';
@@ -729,9 +778,10 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
             return [];
         }
 
-        $out     = [];
-        $seen    = 0;
-        $started = microtime(true);
+        $out        = [];
+        $seen       = 0;
+        $started    = microtime(true);
+        $exclusions = Extension_Scanner_FileIntegrity::data_dir_exclusions();
 
         try {
             $iterator = new \RecursiveIteratorIterator(
@@ -760,6 +810,12 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
 
             // The empty index.php every folder carries tells nothing.
             if ('index.php' === strtolower($item->getFilename()) && $item->getSize() < 100) {
+                continue;
+            }
+
+            // What the full scan already treats as expected: this plugin's own
+            // working directory (its WAF loader lives there), empty stubs, 404 stubs.
+            if (Extension_Scanner_FileIntegrity::is_expected_in_data_dir(wp_normalize_path($item->getPathname()), $exclusions)) {
                 continue;
             }
 

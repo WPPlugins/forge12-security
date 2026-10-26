@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.2
+Stable tag: 3.9.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.3 =
+The hourly check no longer reports or blocks the firewall loader that Forge12 Security Pro keeps in this plugin's working directory.
+
+* The hourly look at the uploads folder now asks the same question as the full scan: files in this plugin's own working directory, empty directory-index files and files that only answer 404 are not reported. Before, the loader and its configuration file there were reported as executable code in a data directory and put on the block list, which stopped them from loading.
+* A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
+
 = 3.9.2 =
 The scan no longer reports the firewall loader of Forge12 Security Pro as a backdoor, and the database record window no longer offers to delete a record before it has shown it.
 
@@ -287,6 +293,9 @@ A file the scan finds to be code that does not belong on the site is now refused
 * New hooks for add-ons: forge12_security/file_blocks/added and forge12_security/file_blocks/changed, and the filter forge12_security/scanner/root_files_allowed for file names in the site root that are not reported.
 
 == Upgrade Notice ==
+
+= 3.9.3 =
+Update if the hourly check reported the Forge12 Security Pro loader in the uploads folder as executable code: it is released again.
 
 = 3.9.2 =
 The scan no longer calls the Pro firewall loader a backdoor, and the database record window shows the value before it offers to delete it.

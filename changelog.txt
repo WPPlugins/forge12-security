@@ -6,6 +6,12 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.3 =
+The hourly check no longer reports or blocks the firewall loader that Forge12 Security Pro keeps in this plugin's working directory.
+
+* The hourly look at the uploads folder now asks the same question as the full scan: files in this plugin's own working directory, empty directory-index files and files that only answer 404 are not reported. Before, the loader and its configuration file there were reported as executable code in a data directory and put on the block list, which stopped them from loading.
+* A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
+
 = 3.9.2 =
 The scan no longer reports the firewall loader of Forge12 Security Pro as a backdoor, and the database record window no longer offers to delete a record before it has shown it.
 
