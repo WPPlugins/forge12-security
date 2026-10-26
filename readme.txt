@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.6
+Stable tag: 3.9.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,13 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.7 =
+The list of outgoing destinations now also shows the calls this site makes to SilentShield.
+
+* The service was on the allowlist because refusing it would stop a feature, and so it never appeared anywhere. It is now counted in the list of destinations (first and last use, in how many hours it was used, which plugin or file made the call), still without any judgement: no log line, no decision, and the call always goes through, whatever the rules for other destinations are.
+* A counted destination does not count towards the baseline and does not restart its quiet time.
+* Only the service and the hosts below its name are counted. A lookalike such as evil-silentshield.io is still an unfamiliar destination.
+
 = 3.9.6 =
 The plugin now finds and removes entries in the WP-Cron schedule that WordPress cannot run, which can stop every scheduled task on a site.
 
@@ -287,13 +294,10 @@ The hourly check no longer reports or blocks the firewall loader that Forge12 Se
 * The hourly look at the uploads folder now asks the same question as the full scan: files in this plugin's own working directory, empty directory-index files and files that only answer 404 are not reported. Before, the loader and its configuration file there were reported as executable code in a data directory and put on the block list, which stopped them from loading.
 * A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
 
-= 3.9.2 =
-The scan no longer reports the firewall loader of Forge12 Security Pro as a backdoor, and the database record window no longer offers to delete a record before it has shown it.
-
-* The persistence check reports a .user.ini that tells PHP to load code on every request. When that line points at the loader Forge12 Security Pro itself wrote (Extended Protection), it is no longer reported, and only while that file exists. The same line aimed at any other file, or at that name once the file is gone, is still reported as before.
-* In the window that opens a database record, the "Delete record" button now appears only after the value has been loaded and is on screen.
-
 == Upgrade Notice ==
+
+= 3.9.7 =
+The outgoing destinations list now shows calls to SilentShield, which were not visible before.
 
 = 3.9.6 =
 Update if scheduled scans, updates checks or reports never run: the plugin now finds broken entries in the WP-Cron schedule and can remove them.

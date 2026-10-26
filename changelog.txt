@@ -6,6 +6,13 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.7 =
+The list of outgoing destinations now also shows the calls this site makes to SilentShield.
+
+* The service was on the allowlist because refusing it would stop a feature, and so it never appeared anywhere. It is now counted in the list of destinations (first and last use, in how many hours it was used, which plugin or file made the call), still without any judgement: no log line, no decision, and the call always goes through, whatever the rules for other destinations are.
+* A counted destination does not count towards the baseline and does not restart its quiet time.
+* Only the service and the hosts below its name are counted. A lookalike such as evil-silentshield.io is still an unfamiliar destination.
+
 = 3.9.6 =
 The plugin now finds and removes entries in the WP-Cron schedule that WordPress cannot run, which can stop every scheduled task on a site.
 

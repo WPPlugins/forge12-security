@@ -114,6 +114,22 @@ class Extension_Firewall_Egress extends BaseControllerComponent
     // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
 
     /**
+     * Destinations that are counted although they are never judged.
+     *
+     * They are on the allowlist because refusing them would stop a feature of
+     * this plugin, which is a reason not to question them and not a reason to
+     * stop looking. A call to one of these is written into the list of
+     * destinations (when it was first and last seen, how many hours it was used,
+     * which plugin or file made the call) and nowhere else: no log line, no
+     * decision, no say in whether the baseline is ready. Matched on label
+     * boundaries, so every host below the name counts and a lookalike does not.
+     *
+     * @var string[]
+     * @since 3.9.7
+     */
+    private const MEASURED = ['silentshield.io'];
+
+    /**
      * How long a destination stays quiet after being reported, in seconds.
      *
      * Without this a plugin polling every minute writes 1440 identical log
@@ -188,7 +204,14 @@ class Extension_Firewall_Egress extends BaseControllerComponent
 
             $host = $this->host_of($url);
 
-            if ('' === $host || $this->is_exempt($host)) {
+            if ('' === $host) {
+                return $preempt;
+            }
+
+            $exempt   = $this->is_exempt($host);
+            $measured = $this->is_measured($host);
+
+            if ($exempt && !$measured) {
                 return $preempt;
             }
 
@@ -200,7 +223,12 @@ class Extension_Firewall_Egress extends BaseControllerComponent
                 'context' => $this->request_context(),
             ];
 
-            $known = $this->remember($host, $context);
+            $known = $this->remember($host, $context, $measured);
+
+            // Counted, not judged: it goes through whatever it is.
+            if ($exempt) {
+                return $preempt;
+            }
 
             // A destination the site has always used is not news.
             if ($known) {
@@ -286,6 +314,24 @@ class Extension_Firewall_Egress extends BaseControllerComponent
     }
 
     /**
+     * Is this a destination that is counted although it is never judged?
+     *
+     * @param string $host Lowercased host.
+     * @return bool
+     * @since  3.9.7
+     */
+    private function is_measured(string $host): bool
+    {
+        foreach (self::MEASURED as $measured) {
+            if ($this->same_host($host, $measured)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * WordPress calling itself.
      *
      * wp-cron spawns by requesting the site's own URL, and a loopback check is
@@ -341,11 +387,12 @@ class Extension_Firewall_Egress extends BaseControllerComponent
      * changes nothing worth a database round trip. That bounds this to roughly
      * one write per destination per hour, however chatty the site is.
      *
-     * @param string $host    Lowercased host.
-     * @param array  $context What was observed.
+     * @param string $host     Lowercased host.
+     * @param array  $context  What was observed.
+     * @param bool   $measured Whether it is counted without being judged; such an entry never counts towards the baseline.
      * @return bool Whether this destination was already in the baseline.
      */
-    private function remember(string $host, array $context): bool
+    private function remember(string $host, array $context, bool $measured = false): bool
     {
         $hosts = get_option(self::OPTION_HOSTS, []);
         $hosts = is_array($hosts) ? $hosts : [];
@@ -368,6 +415,10 @@ class Extension_Firewall_Egress extends BaseControllerComponent
             'count'      => 0,
             'origins'    => [],
         ];
+
+        if ($measured) {
+            $entry['measured'] = true;
+        }
 
         $entry['last_seen'] = $now;
         $entry['hour'] = $hour;
@@ -661,7 +712,9 @@ class Extension_Firewall_Egress extends BaseControllerComponent
      */
     public function baseline_readiness(): array
     {
-        $hosts = $this->get_hosts();
+        // A destination that is only counted does not say anything about what the
+        // site is allowed to do, so it neither fills the baseline nor resets the quiet time.
+        $hosts = array_filter($this->get_hosts(), static fn ($entry): bool => empty($entry['measured']));
 
         if ([] === $hosts) {
             return ['ready' => false, 'reason' => __('Nothing has been observed yet.', 'forge12-security')];
