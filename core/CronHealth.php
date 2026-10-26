@@ -68,6 +68,14 @@ class CronHealth
     public const WATCH_OPTION = 'f12sec_cron_watch_since';
 
     /**
+     * The fatal error that last ended a cron run: time, message, file, line.
+     *
+     * @var string
+     * @since 3.9.5
+     */
+    public const DEATH_OPTION = 'f12sec_cron_last_death';
+
+    /**
      * How often the heartbeat is scheduled, in seconds.
      *
      * @var int
@@ -111,6 +119,29 @@ class CronHealth
     private const OVERDUE_GRACE = 3600;
 
     /**
+     * How far ahead of the clock the cron lock may be dated before it counts as stuck, in seconds.
+     *
+     * A lock is the time at which a run started, so a working one is never
+     * ahead of now. A few minutes of slack cover a clock that was stepped back
+     * by NTP; beyond that something wrote a date that will keep every run out.
+     *
+     * @var int
+     * @since 3.9.4
+     */
+    private const LOCK_SKEW = 300;
+
+    /**
+     * Filters that make WordPress see a different schedule than the stored one.
+     *
+     * Any callback on these can answer "nothing is due" for every request, which
+     * is indistinguishable from a cron that never fires.
+     *
+     * @var string[]
+     * @since 3.9.4
+     */
+    private const SILENCING_FILTERS = ['pre_get_ready_cron_jobs', 'pre_option_cron'];
+
+    /**
      * The report for this request, so several callers cost one measurement.
      *
      * @var array|null
@@ -131,6 +162,63 @@ class CronHealth
     {
         add_action(self::HOOK, [self::class, 'beat']);
         add_action('init', [self::class, 'schedule'], 20);
+
+        // A cron run that dies on one event leaves nothing behind where
+        // display_errors is off: no page to show it on, and a log somebody has
+        // to have switched on. wp-cron.php defines DOING_CRON before it loads
+        // WordPress, so this is known by the time the plugin is included.
+        if (function_exists('wp_doing_cron') && wp_doing_cron()) {
+            register_shutdown_function([self::class, 'record_death']);
+        }
+    }
+
+    /**
+     * Remember the fatal error that ended a cron run, if one did.
+     *
+     * @return void
+     * @since  3.9.5
+     */
+    public static function record_death(): void
+    {
+        $error = error_get_last();
+
+        if (is_array($error)) {
+            self::record_fatal($error);
+        }
+    }
+
+    /**
+     * Store a fatal error as the last thing that killed cron.
+     *
+     * Warnings and notices are ignored: they do not end a run, and a site full
+     * of deprecations would overwrite the one entry that matters.
+     *
+     * @param array $error An error as returned by error_get_last().
+     * @return bool True when it was stored.
+     * @since  3.9.5
+     */
+    public static function record_fatal(array $error): bool
+    {
+        $fatal = [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR];
+
+        if (!in_array((int) ($error['type'] ?? 0), $fatal, true)) {
+            return false;
+        }
+
+        try {
+            update_option(self::DEATH_OPTION, [
+                'time'    => time(),
+                'message' => substr((string) ($error['message'] ?? ''), 0, 300),
+                'file'    => PathMap::to_relative(str_replace('\\', '/', (string) ($error['file'] ?? ''))),
+                'line'    => (int) ($error['line'] ?? 0),
+            ], false);
+        } catch (\Throwable $e) {
+            return false;
+        }
+
+        self::$cache = null;
+
+        return true;
     }
 
     /**
@@ -164,6 +252,9 @@ class CronHealth
         self::$cache = null;
 
         update_option(self::BEAT_OPTION, time(), true);
+
+        // The heartbeat ran, so whatever killed an earlier run is no longer what stops cron.
+        delete_option(self::DEATH_OPTION);
     }
 
     /**
@@ -261,7 +352,359 @@ class CronHealth
             'watching_since'    => (int) get_option(self::WATCH_OPTION, 0),
             'overdue_events'    => $overdue['count'],
             'overdue_hooks'     => $overdue['hooks'],
+            'oldest_overdue'    => $overdue['oldest'],
+            'last_death'        => self::last_death(),
+            'malformed'         => self::malformed_events(),
+            'lock'              => self::lock(),
+            'blockers'          => self::blockers(),
         ]);
+    }
+
+    /**
+     * The fatal error that last ended a cron run, as recorded by record_fatal().
+     *
+     * @return array{time: int, message: string, file: string, line: int}|null
+     * @since  3.9.5
+     */
+    public static function last_death(): ?array
+    {
+        $stored = get_option(self::DEATH_OPTION, null);
+
+        if (!is_array($stored) || empty($stored['time'])) {
+            return null;
+        }
+
+        return [
+            'time'    => (int) $stored['time'],
+            'message' => (string) ($stored['message'] ?? ''),
+            'file'    => (string) ($stored['file'] ?? ''),
+            'line'    => (int) ($stored['line'] ?? 0),
+        ];
+    }
+
+    /**
+     * The marker WordPress keeps while a cron run is in progress.
+     *
+     * wp-cron.php answers 200 and does nothing when this marker is newer than
+     * a minute, which is how a run that crashed before it could remove it, or a
+     * marker written with a date in the future, keeps every later run out
+     * without a single error anywhere. Read the way WordPress reads it, so what
+     * is reported here is what wp-cron.php will decide.
+     *
+     * @param int|null $now Reference time; defaults to now.
+     * @return array{value: float|null, seconds_ahead: int, held: bool, stuck: bool}
+     * @since  3.9.4
+     */
+    public static function lock(?int $now = null): array
+    {
+        $now = $now ?? time();
+        $raw = function_exists('_get_cron_lock') ? _get_cron_lock() : get_transient('doing_cron');
+
+        $value   = is_numeric($raw) ? (float) $raw : 0.0;
+        $timeout = defined('WP_CRON_LOCK_TIMEOUT') ? (int) WP_CRON_LOCK_TIMEOUT : 60;
+
+        return [
+            'value'         => $value > 0 ? $value : null,
+            'seconds_ahead' => $value > $now ? (int) round($value - $now) : 0,
+            'held'          => $value > 0 && ($value + $timeout) > $now,
+            'stuck'         => $value > ($now + self::LOCK_SKEW),
+        ];
+    }
+
+    /**
+     * Take the marker away, so the next call to wp-cron.php can start a run.
+     *
+     * @return bool True when no marker is left.
+     * @since  3.9.4
+     */
+    public static function release_lock(): bool
+    {
+        delete_transient('doing_cron');
+
+        self::$cache = null;
+
+        return null === self::lock()['value'];
+    }
+
+    /**
+     * Entries in the stored schedule that WordPress cannot run.
+     *
+     * wp-cron.php hands the stored arguments of an event straight to its hook.
+     * Where there are none, or they are not an array, PHP 8 ends the run with a
+     * fatal TypeError, and because the schedule is worked through oldest first
+     * the same entry kills every later run at the same place: nothing behind
+     * it, the heartbeat and the scan included, ever executes. Such entries
+     * come from a migrated or restored database, or from code that wrote the
+     * option directly.
+     *
+     * @return array{count: int, items: array<int, array{hook: string, due: int}>} The first few of them are listed.
+     * @since  3.9.6
+     */
+    public static function malformed_events(): array
+    {
+        $cron = function_exists('_get_cron_array') ? _get_cron_array() : [];
+
+        if (!is_array($cron)) {
+            return ['count' => 0, 'items' => []];
+        }
+
+        $count = 0;
+        $items = [];
+
+        foreach ($cron as $timestamp => $hooks) {
+            if (!is_array($hooks)) {
+                continue;
+            }
+
+            foreach ($hooks as $hook => $events) {
+                foreach ((array) $events as $event) {
+                    if (is_array($event) && isset($event['args']) && is_array($event['args'])) {
+                        continue;
+                    }
+
+                    $count++;
+
+                    if (count($items) < 5) {
+                        $items[] = ['hook' => (string) $hook, 'due' => (int) $timestamp];
+                    }
+                }
+            }
+        }
+
+        return ['count' => $count, 'items' => $items];
+    }
+
+    /**
+     * Remove the entries described by malformed_events().
+     *
+     * Only those. A schedule entry that WordPress cannot run is invalid by
+     * definition, and WordPress puts its own events back on the next request
+     * (update checks, the privacy export cleanup and the rest are scheduled on
+     * `init` when missing), so nothing is lost that was working.
+     *
+     * @return string[] Hook names that lost an entry, one per removed entry.
+     * @since  3.9.6
+     */
+    public static function repair_malformed(): array
+    {
+        $cron = function_exists('_get_cron_array') ? _get_cron_array() : [];
+
+        if (!is_array($cron)) {
+            return [];
+        }
+
+        $removed = [];
+
+        foreach ($cron as $timestamp => $hooks) {
+            if (!is_array($hooks)) {
+                unset($cron[$timestamp]);
+                continue;
+            }
+
+            foreach ($hooks as $hook => $events) {
+                foreach ((array) $events as $key => $event) {
+                    if (is_array($event) && isset($event['args']) && is_array($event['args'])) {
+                        continue;
+                    }
+
+                    unset($cron[$timestamp][$hook][$key]);
+                    $removed[] = (string) $hook;
+                }
+
+                if ([] === $cron[$timestamp][$hook]) {
+                    unset($cron[$timestamp][$hook]);
+                }
+            }
+
+            if ([] === $cron[$timestamp]) {
+                unset($cron[$timestamp]);
+            }
+        }
+
+        if ([] !== $removed) {
+            _set_cron_array($cron);
+        }
+
+        self::$cache = null;
+
+        return $removed;
+    }
+
+    /**
+     * Code that sits between WordPress and the stored schedule.
+     *
+     * Named by file, not judged: some of these are legitimate, and the
+     * operator is the one who knows which.
+     *
+     * @return array<int, array{hook: string, source: string}>
+     * @since  3.9.4
+     */
+    public static function blockers(): array
+    {
+        global $wp_filter;
+
+        $found = [];
+
+        foreach (self::SILENCING_FILTERS as $hook) {
+            if (!isset($wp_filter[$hook]) || !is_object($wp_filter[$hook])) {
+                continue;
+            }
+
+            foreach ($wp_filter[$hook]->callbacks as $callbacks) {
+                foreach ($callbacks as $callback) {
+                    $found[] = ['hook' => $hook, 'source' => self::source_of($callback['function'] ?? null)];
+                }
+            }
+        }
+
+        return $found;
+    }
+
+    /**
+     * Where a hooked callback is defined, relative to the installation.
+     *
+     * @param mixed $function The callback as stored by add_filter().
+     * @return string File and line, or a short note when it cannot be read.
+     * @since  3.9.4
+     */
+    private static function source_of($function): string
+    {
+        try {
+            if (is_array($function) && isset($function[0], $function[1])) {
+                $reflection = new \ReflectionMethod($function[0], (string) $function[1]);
+            } elseif ($function instanceof \Closure || is_string($function)) {
+                $reflection = new \ReflectionFunction($function);
+            } else {
+                return 'unknown';
+            }
+        } catch (\Throwable $e) {
+            return 'unknown';
+        }
+
+        $file = (string) $reflection->getFileName();
+
+        if ('' === $file) {
+            return 'PHP';
+        }
+
+        return PathMap::to_relative(str_replace('\\', '/', $file)) . ':' . $reflection->getStartLine();
+    }
+
+    /**
+     * Fold the lock and the silencing filters into a finished report.
+     *
+     * A stuck lock is a measured fact, not an inference from a missing beat, so
+     * it overrides the state: the heartbeat can only say that nothing arrives,
+     * this says why.
+     *
+     * @param array $report The report from interpret().
+     * @param array $lock   Result of lock().
+     * @param array $blockers Result of blockers().
+     * @param int   $now    Reference time.
+     * @return array The report with lock and blockers filled in.
+     * @since  3.9.4
+     */
+    private static function apply_lock_and_blockers(array $report, array $lock, array $blockers, int $now): array
+    {
+        $report['lock']     = $lock;
+        $report['blockers'] = $blockers;
+
+        // Entries that end every run at the same place. Cron is not working until
+        // they are gone, so while it is not proven to work this is the state.
+        $broken = (int) ($report['malformed']['count'] ?? 0);
+
+        if ($broken > 0 && true !== $report['healthy']) {
+            $first = (string) ($report['malformed']['items'][0]['hook'] ?? '');
+
+            if (empty($lock['stuck'])) {
+                $report['state']    = 'critical';
+                $report['severity'] = 'error';
+                $report['healthy']  = false;
+                $report['summary']  = sprintf(
+                    /* translators: 1: number of broken entries, 2: hook name of the first one */
+                    __('WP-Cron cannot get past %1$d broken entries in its schedule, the first being "%2$s": a run that reaches one ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only these entries; WordPress creates its own events again by itself.', 'forge12-security'),
+                    $broken,
+                    $first
+                );
+            }
+        } elseif ($broken > 0) {
+            $report['notes'][] = [
+                'severity' => 'warning',
+                'message'  => sprintf(
+                    /* translators: %d: number of broken entries */
+                    __('%d entries in the WP-Cron schedule cannot be run and will end any run that reaches them. They can be removed from the cron notice or the diagnostics.', 'forge12-security'),
+                    $broken
+                ),
+            ];
+        }
+
+        // The strongest evidence there is: PHP itself said why a run ended. First
+        // in the list, ahead of the guess about the oldest event below.
+        $death = $report['last_death'];
+
+        if (is_array($death) && true !== $report['healthy']) {
+            array_unshift($report['notes'], [
+                'severity' => 'error',
+                'message'  => sprintf(
+                    /* translators: 1: PHP error message, 2: file, 3: line, 4: how long ago */
+                    __('The last WP-Cron run ended with a fatal PHP error: "%1$s" in %2$s on line %3$d, %4$s ago. That is what keeps the scheduled events from completing: fix or update the code in that file.', 'forge12-security'),
+                    (string) $death['message'],
+                    (string) $death['file'],
+                    (int) $death['line'],
+                    human_time_diff((int) $death['time'], $now)
+                ),
+            ]);
+        }
+
+        // Where runs start but never finish, the first event in the queue is the
+        // one to look at: a run that dies on it never reaches the others, this
+        // plugin's heartbeat included. Said only while cron is not proven to work;
+        // with a fresh beat an overdue event is a different story, told below.
+        $oldest = $report['oldest_overdue'];
+
+        if (is_array($oldest) && true !== $report['healthy'] && $report['overdue_events'] > 0) {
+            $report['notes'][] = [
+                'severity' => 'warning',
+                'message'  => sprintf(
+                    /* translators: 1: hook name of an event, 2: how long it has been due, 3: number of overdue events */
+                    __('The oldest scheduled event still waiting is "%1$s", due %2$s ago. Overdue in total: %3$d. A run that dies on that event never reaches the others, this plugin\'s heartbeat included: look at what it does, or switch off the plugin it belongs to for a moment.', 'forge12-security'),
+                    (string) $oldest['hook'],
+                    human_time_diff((int) $oldest['due'], $now),
+                    (int) $report['overdue_events']
+                ),
+            ];
+        }
+
+        if (!empty($lock['stuck'])) {
+            $report['state']    = 'critical';
+            $report['severity'] = 'error';
+            $report['healthy']  = false;
+            $report['summary']  = sprintf(
+                /* translators: %s: human-readable interval, e.g. "3 days" */
+                __('WP-Cron is blocked: the marker WordPress sets while a run is in progress is dated %s in the future, so wp-cron.php answers every call without doing anything. Nothing this plugin schedules is happening until the marker is released.', 'forge12-security'),
+                human_time_diff($now, $now + (int) $lock['seconds_ahead'])
+            );
+
+            array_unshift($report['notes'], [
+                'severity' => 'error',
+                'message'  => __('Release the marker from the notice in the WordPress admin, or delete the option "_transient_doing_cron". It is a lock, not data: WordPress writes a new one at the start of the next run.', 'forge12-security'),
+            ]);
+        }
+
+        if ([] !== $blockers && true !== $report['healthy']) {
+            $sources = array_map(static fn(array $b): string => $b['hook'] . ' (' . $b['source'] . ')', $blockers);
+
+            $report['notes'][] = [
+                'severity' => 'warning',
+                'message'  => sprintf(
+                    /* translators: %s: comma-separated list of filter names and the files that hook them */
+                    __('Code hooked into the stored schedule can make every run find nothing due: %s. Disable it for a moment to see whether cron starts.', 'forge12-security'),
+                    implode(', ', $sources)
+                ),
+            ];
+        }
+
+        return $report;
     }
 
     /**
@@ -318,6 +761,9 @@ class CronHealth
             'watching_since' => $watching,
             'overdue_events' => (int) ($facts['overdue_events'] ?? 0),
             'overdue_hooks'  => (array) ($facts['overdue_hooks'] ?? []),
+            'oldest_overdue' => $facts['oldest_overdue'] ?? null,
+            'last_death'     => $facts['last_death'] ?? null,
+            'malformed'      => (array) ($facts['malformed'] ?? ['count' => 0, 'items' => []]),
             'constants'      => [
                 'DISABLE_WP_CRON'   => $disabled,
                 'ALTERNATE_WP_CRON' => $alternate,
@@ -325,7 +771,14 @@ class CronHealth
             'notes'          => [],
         ];
 
-        return self::interpret($report, $beating, $proven, $now);
+        $report = self::interpret($report, $beating, $proven, $now);
+
+        return self::apply_lock_and_blockers(
+            $report,
+            (array) ($facts['lock'] ?? ['value' => null, 'seconds_ahead' => 0, 'held' => false, 'stuck' => false]),
+            (array) ($facts['blockers'] ?? []),
+            $now
+        );
     }
 
     /**
@@ -340,19 +793,21 @@ class CronHealth
     private static function overdue_events(): array
     {
         if (!function_exists('_get_cron_array')) {
-            return ['count' => 0, 'hooks' => []];
+            return ['count' => 0, 'hooks' => [], 'oldest' => null];
         }
 
         $cron = _get_cron_array();
 
         if (!is_array($cron)) {
-            return ['count' => 0, 'hooks' => []];
+            return ['count' => 0, 'hooks' => [], 'oldest' => null];
         }
 
         $cutoff = time() - self::OVERDUE_GRACE;
         $count  = 0;
         $hooks  = [];
+        $oldest = null;
 
+        // The array is sorted by due time, so the first hit is the oldest.
         foreach ($cron as $timestamp => $events) {
             if ((int) $timestamp > $cutoff || !is_array($events)) {
                 continue;
@@ -365,13 +820,17 @@ class CronHealth
 
                 $count++;
 
+                if (null === $oldest) {
+                    $oldest = ['hook' => (string) $hook, 'due' => (int) $timestamp];
+                }
+
                 if (count($hooks) < 5 && !in_array((string) $hook, $hooks, true)) {
                     $hooks[] = (string) $hook;
                 }
             }
         }
 
-        return ['count' => $count, 'hooks' => $hooks];
+        return ['count' => $count, 'hooks' => $hooks, 'oldest' => $oldest];
     }
 
     /**

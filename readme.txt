@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.3
+Stable tag: 3.9.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,28 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.6 =
+The plugin now finds and removes entries in the WP-Cron schedule that WordPress cannot run, which can stop every scheduled task on a site.
+
+* An entry whose stored arguments are missing or not an array ends the cron run with a fatal PHP error under PHP 8. Because the schedule is worked through oldest first, the same entry stops every later run at the same place, and nothing behind it ever runs: no scan, no update check, no report. Such entries come from a migrated or restored database or from code that wrote the schedule directly.
+* While cron is not running properly, the report now names these entries as the cause and the cron notice in the WordPress admin offers "Repair the schedule". The button removes only entries that cannot be run, needs an administrator and a valid request, and writes what it removed to the security log. WordPress creates its own events again by itself.
+* The diagnostics now include cron_malformed.
+
+= 3.9.5 =
+When WP-Cron starts runs that never finish, the plugin now names the event that is in the way and the fatal PHP error that ended the run.
+
+* While cron is not running properly, the diagnostics name the oldest scheduled event that is still waiting, how long it has been due and how many others are overdue. A run that dies on that event never reaches the rest, including the scan.
+* A cron run that ends with a fatal PHP error (time limit, memory, a bug in a plugin) is now recorded with the message, file and line, and shown as the first note in the cron report. Display of errors can stay switched off. The record is removed once the plugin's own cron heartbeat arrives again.
+* The diagnostics now include cron_oldest_overdue, cron_overdue_hooks and cron_last_death.
+
+= 3.9.4 =
+The plugin now says why WP-Cron does nothing when the cause is a stuck lock, and lets an administrator release it with one click.
+
+* WordPress keeps a marker while a cron run is in progress. When a run dies before it can remove it, or the marker carries a date in the future, wp-cron.php answers every call with an empty page and runs nothing, and no scheduled scan, report or cleanup ever happens. The plugin now reads that marker the way WordPress does and reports it as the cause, together with how far ahead it is dated.
+* The notice in the WordPress admin offers "Release the lock" in that case, instead of the crontab instructions that would not help. The button works only for an administrator, only with a valid request, and only on a lock that is really stuck: the marker of a run in progress is never touched. Releasing it is written to the security log.
+* Code that hooks into the stored schedule (pre_get_ready_cron_jobs, pre_option_cron) is named with its file and line while cron is not running, because it can make every run find nothing due.
+* The diagnostics now include the lock and these hooks (cron_lock, cron_blockers).
+
 = 3.9.3 =
 The hourly check no longer reports or blocks the firewall loader that Forge12 Security Pro keeps in this plugin's working directory.
 
@@ -271,28 +293,16 @@ The scan no longer reports the firewall loader of Forge12 Security Pro as a back
 * The persistence check reports a .user.ini that tells PHP to load code on every request. When that line points at the loader Forge12 Security Pro itself wrote (Extended Protection), it is no longer reported, and only while that file exists. The same line aimed at any other file, or at that name once the file is gone, is still reported as before.
 * In the window that opens a database record, the "Delete record" button now appears only after the value has been loaded and is on screen.
 
-= 3.9.1 =
-Code kept in a database option that reads a request and acts on it is now reported as critical, and a database finding can be opened in full, edited and removed from the scan results.
-
-* An option that decodes something a visitor sends and then uses it (for example json_decode(base64_decode($_SERVER[...]))) is reported as critical. It used to appear only as "base64_decode() in database", medium.
-* Every database finding about an option, a post or a comment has a "View" button. It opens the whole stored value, with the passage the scan objected to highlighted. Until now only a short excerpt was shown, cut off on both sides.
-* From there the value can be edited, or the record removed: an option is deleted, a post or comment is moved to the trash. The previous value of an edited or deleted option is kept. A value that was only shown in part cannot be edited, serialized data is saved only while it still unserializes, and an option WordPress needs to load cannot be deleted from here.
-* A file such as OpenSSL's .rnd in the site root is no longer listed under "Files that came back" after it was reported once.
-
-= 3.9.0 =
-A file the scan finds to be code that does not belong on the site is now refused when it is called, and a dropped file browser is recognised. Nothing is deleted or moved by this.
-
-* New block list. A file that is a critical finding and was never part of the installation is refused with "Blocked by Forge12 Security" when a request executes it: a script WordPress never shipped in the site root, wp-admin or wp-includes, executable code in uploads, or a file that matches a malware rule. The file itself is left where it is. A plugin's own endpoints and the entry points of WordPress are never listed.
-* The list is under Firewall, WAF Rules, "Blocked files". A block is lifted there with one click, from the entry in the log, or from the block page when you are signed in as an administrator. Lifting it remembers the file as it is; if its content changes, it is judged again. Ignoring the finding lifts it too.
-* This reaches requests that load WordPress. A file that brings its own code and never loads WordPress is outside what the plugin can see; Forge12 Security Pro refuses it before PHP runs it.
-* The site root and the uploads folder are now looked at every hour, not only by the daily scan. What is found is added to the scan results, put on the block list and logged as critical.
-* New setting "Block files the scan found to be foreign code" under Settings, File Guard. It is on by default.
-* An unknown script in the site root, wp-admin or wp-includes, and executable code in uploads and other data folders, are now shown as critical and offer Quarantine and Delete. Before, they were shown as low with no action.
-* A new behaviour rule recognises a stand-alone file browser that is protected by a password written into the file and hands out any file on request. It writes nothing, which is why no malware rule saw it.
-* OpenSSL's random seed file, .rnd, in the site root is no longer reported as an unknown file.
-* New hooks for add-ons: forge12_security/file_blocks/added and forge12_security/file_blocks/changed, and the filter forge12_security/scanner/root_files_allowed for file names in the site root that are not reported.
-
 == Upgrade Notice ==
+
+= 3.9.6 =
+Update if scheduled scans, updates checks or reports never run: the plugin now finds broken entries in the WP-Cron schedule and can remove them.
+
+= 3.9.5 =
+Update if scheduled scans or reports never finish: the plugin now names the cron event in the way and the fatal error that ended the run.
+
+= 3.9.4 =
+Update if scheduled scans or reports never run: the plugin now detects a stuck WP-Cron lock and can release it.
 
 = 3.9.3 =
 Update if the hourly check reported the Forge12 Security Pro loader in the uploads folder as executable code: it is released again.

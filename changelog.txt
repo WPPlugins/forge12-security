@@ -6,6 +6,28 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.6 =
+The plugin now finds and removes entries in the WP-Cron schedule that WordPress cannot run, which can stop every scheduled task on a site.
+
+* An entry whose stored arguments are missing or not an array ends the cron run with a fatal PHP error under PHP 8. Because the schedule is worked through oldest first, the same entry stops every later run at the same place, and nothing behind it ever runs: no scan, no update check, no report. Such entries come from a migrated or restored database or from code that wrote the schedule directly.
+* While cron is not running properly, the report now names these entries as the cause and the cron notice in the WordPress admin offers "Repair the schedule". The button removes only entries that cannot be run, needs an administrator and a valid request, and writes what it removed to the security log. WordPress creates its own events again by itself.
+* The diagnostics now include cron_malformed.
+
+= 3.9.5 =
+When WP-Cron starts runs that never finish, the plugin now names the event that is in the way and the fatal PHP error that ended the run.
+
+* While cron is not running properly, the diagnostics name the oldest scheduled event that is still waiting, how long it has been due and how many others are overdue. A run that dies on that event never reaches the rest, including the scan.
+* A cron run that ends with a fatal PHP error (time limit, memory, a bug in a plugin) is now recorded with the message, file and line, and shown as the first note in the cron report. Display of errors can stay switched off. The record is removed once the plugin's own cron heartbeat arrives again.
+* The diagnostics now include cron_oldest_overdue, cron_overdue_hooks and cron_last_death.
+
+= 3.9.4 =
+The plugin now says why WP-Cron does nothing when the cause is a stuck lock, and lets an administrator release it with one click.
+
+* WordPress keeps a marker while a cron run is in progress. When a run dies before it can remove it, or the marker carries a date in the future, wp-cron.php answers every call with an empty page and runs nothing, and no scheduled scan, report or cleanup ever happens. The plugin now reads that marker the way WordPress does and reports it as the cause, together with how far ahead it is dated.
+* The notice in the WordPress admin offers "Release the lock" in that case, instead of the crontab instructions that would not help. The button works only for an administrator, only with a valid request, and only on a lock that is really stuck: the marker of a run in progress is never touched. Releasing it is written to the security log.
+* Code that hooks into the stored schedule (pre_get_ready_cron_jobs, pre_option_cron) is named with its file and line while cron is not running, because it can make every run find nothing due.
+* The diagnostics now include the lock and these hooks (cron_lock, cron_blockers).
+
 = 3.9.3 =
 The hourly check no longer reports or blocks the firewall loader that Forge12 Security Pro keeps in this plugin's working directory.
 
