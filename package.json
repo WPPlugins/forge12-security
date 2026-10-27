@@ -1,6 +1,6 @@
 {
     "name": "forge12-security",
-    "version": "3.9.7",
+    "version": "3.9.8",
     "private": true,
     "description": "Forge12 Security Plugin Admin UI",
     "scripts": {

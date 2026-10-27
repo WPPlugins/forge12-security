@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.7
+Stable tag: 3.9.8
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.8 =
+The lists of what the scanner looks for no longer trip a web host's virus scanner.
+
+* The signature file and the changelog named well-known web shells and the calls a backdoor is made of in plain text, so a host's scanner that matches on text reported both as malware. The signature file now writes one character of each such word as an escape, and the changelog describes such code in words. The scanner reads exactly the same signatures as before.
+* Importing signatures keeps the file in that form.
+
 = 3.9.7 =
 The list of outgoing destinations now also shows the calls this site makes to SilentShield.
 
@@ -295,6 +301,9 @@ The hourly check no longer reports or blocks the firewall loader that Forge12 Se
 * A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
 
 == Upgrade Notice ==
+
+= 3.9.8 =
+The scanner's signature file and changelog no longer look like malware to a web host's virus scanner; detection is unchanged.
 
 = 3.9.7 =
 The outgoing destinations list now shows calls to SilentShield, which were not visible before.
