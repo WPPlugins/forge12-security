@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.9
+Stable tag: 3.9.10
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,16 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.10 =
+Fewer reports about files that are not a danger: access rules, PHP limits, library code and plugin updates are told apart from attacks.
+
+* A .htaccess in wp-admin, wp-includes or the installation root was reported as an executable file that WordPress never published, at critical severity, by its name alone. That is right for a planted one, and wrong for the access rules a hardening plugin writes on purpose. A file now counts as access control only when every line is an access directive (require, order, deny, allow, satisfy, authentication, error documents, options that switch features off). Anything else, such as a handler, a type, a PHP value, a prepend, a rewrite, a redirect or a header, keeps the critical verdict. The file is still listed.
+* The same goes for a php.ini or .user.ini that only sets limits, error handling and OPcache. One that can load code (a prepend or append file, an extension, a module given by path, switched-off function limits) stays critical.
+* Six malware signatures asked only for a word "somewhere near" another one and reported well-known libraries: Symfony Process, the PEAR copy in UpdraftPlus and Matomo, Matomo's system summary. They now ask for what they are named after: a shell started by proc_open, a sort callback that is assert or system, dl() with a module or request data, a decoded string run by a bitwise xor, an admin_init callback that creates an administrator, a variable called with request data. The attacks stay detected.
+* Imunify's rule store (wp-content/imunify-security) is not read as code, like Wordfence's.
+* A plugin that a remote tool updates changed all its files in the eyes of the check against the recorded state, and it was reported again at every scan. When the version of a plugin has changed since the scan before, its changed files are now recorded again and the update is written to the log. A file that changes while the version stays the same is still reported.
+* The Changelog section of readme.txt was longer than the 5000 characters the plugin directory shows. Older entries are in changelog.txt.
+
 = 3.9.9 =
 A plugin file that is exactly what its author published is no longer reported as modified.
 
@@ -277,35 +287,10 @@ The list of outgoing destinations now also shows the calls this site makes to Si
 * A counted destination does not count towards the baseline and does not restart its quiet time.
 * Only the service and the hosts below its name are counted. A lookalike such as evil-silentshield.io is still an unfamiliar destination.
 
-= 3.9.6 =
-The plugin now finds and removes entries in the WP-Cron schedule that WordPress cannot run, which can stop every scheduled task on a site.
-
-* An entry whose stored arguments are missing or not an array ends the cron run with a fatal PHP error under PHP 8. Because the schedule is worked through oldest first, the same entry stops every later run at the same place, and nothing behind it ever runs: no scan, no update check, no report. Such entries come from a migrated or restored database or from code that wrote the schedule directly.
-* While cron is not running properly, the report now names these entries as the cause and the cron notice in the WordPress admin offers "Repair the schedule". The button removes only entries that cannot be run, needs an administrator and a valid request, and writes what it removed to the security log. WordPress creates its own events again by itself.
-* The diagnostics now include cron_malformed.
-
-= 3.9.5 =
-When WP-Cron starts runs that never finish, the plugin now names the event that is in the way and the fatal PHP error that ended the run.
-
-* While cron is not running properly, the diagnostics name the oldest scheduled event that is still waiting, how long it has been due and how many others are overdue. A run that dies on that event never reaches the rest, including the scan.
-* A cron run that ends with a fatal PHP error (time limit, memory, a bug in a plugin) is now recorded with the message, file and line, and shown as the first note in the cron report. Display of errors can stay switched off. The record is removed once the plugin's own cron heartbeat arrives again.
-* The diagnostics now include cron_oldest_overdue, cron_overdue_hooks and cron_last_death.
-
-= 3.9.4 =
-The plugin now says why WP-Cron does nothing when the cause is a stuck lock, and lets an administrator release it with one click.
-
-* WordPress keeps a marker while a cron run is in progress. When a run dies before it can remove it, or the marker carries a date in the future, wp-cron.php answers every call with an empty page and runs nothing, and no scheduled scan, report or cleanup ever happens. The plugin now reads that marker the way WordPress does and reports it as the cause, together with how far ahead it is dated.
-* The notice in the WordPress admin offers "Release the lock" in that case, instead of the crontab instructions that would not help. The button works only for an administrator, only with a valid request, and only on a lock that is really stuck: the marker of a run in progress is never touched. Releasing it is written to the security log.
-* Code that hooks into the stored schedule (pre_get_ready_cron_jobs, pre_option_cron) is named with its file and line while cron is not running, because it can make every run find nothing due.
-* The diagnostics now include the lock and these hooks (cron_lock, cron_blockers).
-
-= 3.9.3 =
-The hourly check no longer reports or blocks the firewall loader that Forge12 Security Pro keeps in this plugin's working directory.
-
-* The hourly look at the uploads folder now asks the same question as the full scan: files in this plugin's own working directory, empty directory-index files and files that only answer 404 are not reported. Before, the loader and its configuration file there were reported as executable code in a data directory and put on the block list, which stopped them from loading.
-* A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
-
 == Upgrade Notice ==
+
+= 3.9.10 =
+Fewer false alarms: access-only .htaccess files, limits-only php.ini files, six malware rules that hit library code, and plugins updated by a remote tool.
 
 = 3.9.9 =
 Update if a plugin file is reported as modified although View differences shows no difference: the check now accepts every hash WordPress.org publishes for a file.

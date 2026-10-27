@@ -59,6 +59,12 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
      */
     public const MANIFEST = 'checksums.json';
 
+    /** Option holding slug => version of the plugins as the last scan saw them. */
+    public const VERSIONS_OPTION = 'f12_security_known_plugin_versions';
+
+    /** Option holding slug => {from, to} of the plugins whose version changed since the scan before. */
+    public const UPDATED_OPTION = 'f12_security_known_plugins_updated';
+
     /**
      * Most mismatches to remember in one scan.
      *
@@ -99,6 +105,16 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
     private ?array $recorded = null;
 
     /**
+     * Plugins whose version changed since the scan before, slug => {from, to}.
+     *
+     * @var array<string, array{from: string, to: string}>|null
+     */
+    private ?array $updated = null;
+
+    /** @var array<string, true> Plugins already announced in this request. */
+    private array $announced = [];
+
+    /**
      * Listen to the malware scan's walk.
      *
      * The comparison rides along on that walk on purpose. It has already found
@@ -128,6 +144,96 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
         $this->changed_total = 0;
         $this->published = null;
         $this->recorded = null;
+        $this->announced = [];
+        $this->updated = self::detect_updated_plugins();
+    }
+
+    /**
+     * Which plugins changed version since the scan before, and remember the versions now.
+     *
+     * A premium plugin that a remote tool updates never passes the hook that
+     * re-records its files, so every file the update replaced was reported as
+     * changed, scan after scan, with nothing to compare it against. A changed
+     * version number is what tells an update from an edit. It is not proof (whoever
+     * can edit a file can edit the header), so the update is written to the log,
+     * and a file that changes while the version stays the same is reported as
+     * before. The first scan only takes the snapshot.
+     *
+     * @return array<string, array{from: string, to: string}>
+     * @since  3.9.10
+     */
+    private static function detect_updated_plugins(): array
+    {
+        $now = self::installed_versions();
+        $before = get_option(self::VERSIONS_OPTION, null);
+        $updated = [];
+
+        if (is_array($before)) {
+            foreach ($now as $slug => $version) {
+                if (isset($before[$slug]) && (string) $before[$slug] !== $version) {
+                    $updated[$slug] = ['from' => (string) $before[$slug], 'to' => $version];
+                }
+            }
+        }
+
+        update_option(self::VERSIONS_OPTION, $now, false);
+        update_option(self::UPDATED_OPTION, $updated, false);
+
+        return $updated;
+    }
+
+    /**
+     * Slug => installed version, for every plugin WordPress knows.
+     *
+     * @return array<string, string>
+     * @since  3.9.10
+     */
+    private static function installed_versions(): array
+    {
+        if (!function_exists('get_plugins')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+
+        $versions = [];
+
+        foreach (get_plugins() as $basename => $data) {
+            $slug = false !== strpos((string) $basename, '/') ? dirname((string) $basename) : basename((string) $basename, '.php');
+            $versions[$slug] = (string) ($data['Version'] ?? '');
+        }
+
+        /**
+         * The versions of the installed plugins, for tests.
+         *
+         * @param array<string, string> $versions Slug => version.
+         * @since 3.9.10
+         */
+        return (array) apply_filters('forge12_security/scanner/installed_plugin_versions', $versions);
+    }
+
+    /**
+     * The plugin a file belongs to, when it is one that was updated since the scan before.
+     *
+     * @param string $relative_path ABSPATH-relative path.
+     * @return string Slug, or '' when it is not such a file.
+     * @since  3.9.10
+     */
+    private function updated_plugin_of(string $relative_path): string
+    {
+        $prefix = 'wp-content/plugins/';
+
+        if (0 !== strpos($relative_path, $prefix)) {
+            return '';
+        }
+
+        if (null === $this->updated) {
+            // A resumed scan runs in a new request; the verdict was stored when the scan started.
+            $stored = get_option(self::UPDATED_OPTION, []);
+            $this->updated = is_array($stored) ? $stored : [];
+        }
+
+        $slug = (string) strtok(substr($relative_path, strlen($prefix)), '/');
+
+        return isset($this->updated[$slug]) ? $slug : '';
     }
 
     /**
@@ -172,6 +278,33 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
         $current = @md5_file($absolute_path);
 
         if (false === $current || $current === $recorded) {
+            return;
+        }
+
+        // The plugin was updated since the scan before: this is what the update brought, not an edit.
+        $slug = $this->updated_plugin_of($relative_path);
+
+        if ('' !== $slug) {
+            $this->inventory_model()->remember_one($relative_path, $current, (int) @filesize($absolute_path), 'plugin-update');
+            $this->recorded[$relative_path] = $current;
+
+            if (!isset($this->announced[$slug])) {
+                $this->announced[$slug] = true;
+                do_action(
+                    'forge12_security/log',
+                    'plugin_updated_outside_wordpress',
+                    sprintf(
+                        /* translators: 1: plugin folder, 2: old version, 3: new version */
+                        __('%1$s changed from version %2$s to %3$s outside the WordPress updater; its files were recorded again.', 'forge12-security'),
+                        $slug,
+                        $this->updated[$slug]['from'],
+                        $this->updated[$slug]['to']
+                    ),
+                    'info',
+                    ['plugin' => $slug, 'from' => $this->updated[$slug]['from'], 'to' => $this->updated[$slug]['to']]
+                );
+            }
+
             return;
         }
 

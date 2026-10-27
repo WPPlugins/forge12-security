@@ -2218,7 +2218,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             // stays a plain "added"; code, and the files that decide how code
             // runs, say so — the same statement a package gets in
             // report_unpublished_files(), because it is the same question.
-            $executable = self::is_executable_name(basename($relative_path));
+            $executable = self::is_executable_name(basename($relative_path)) && !self::is_inert_server_config($absolute_path);
 
             if ($executable) {
                 $row['matched_rule']     = __('Executable file not part of WordPress core', 'forge12-security');
@@ -3359,7 +3359,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 continue;
             }
 
-            if (!self::is_executable_name($file_info->getFilename())) {
+            if (!self::is_executable_name($file_info->getFilename()) || self::is_inert_server_config($file_info->getPathname())) {
                 $ignored++;
                 continue;
             }
@@ -3427,6 +3427,112 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         }
 
         return $findings;
+    }
+
+    /**
+     * A server configuration file that cannot make anything run: a .htaccess that only restricts
+     * access, or a php.ini / .user.ini that only sets limits.
+     *
+     * The name alone puts .htaccess among the files that decide how code runs,
+     * and a stray one in a core directory is a real warning: that is how a
+     * planted file makes images run as PHP. But a security plugin writes one
+     * into wp-admin on purpose (a password prompt, a deny rule), and calling it
+     * critical teaches the operator to ignore the one that matters.
+     *
+     * Decided by an allowlist, not a blocklist: every line has to be one of the
+     * access directives below, and anything else (a handler, a type, a PHP
+     * value, a prepend, a rewrite, a redirect, a header, a continuation line, a
+     * file that is large or not text) makes the file count as it did before.
+     *
+     * @param string $absolute_path Absolute path of the file.
+     * @return bool True only for a .htaccess that holds nothing but access control, or a php.ini / .user.ini that holds nothing but limits and OPcache settings.
+     * @since  3.9.10
+     */
+    public static function is_inert_server_config(string $absolute_path): bool
+    {
+        $name = strtolower(basename($absolute_path));
+
+        if (!in_array($name, ['.htaccess', 'php.ini', '.user.ini'], true)) {
+            return false;
+        }
+
+        // The size is read from the file as it is now, not from what an earlier look in this request cached.
+        clearstatcache(true, $absolute_path);
+
+        if (!is_file($absolute_path) || filesize($absolute_path) > 16384) {
+            return false;
+        }
+
+        $text = (string) @file_get_contents($absolute_path);
+
+        if ('' === trim($text) || false !== strpos($text, "\0") || 1 !== preg_match('//u', $text)) {
+            return false;
+        }
+
+        $allowed = '/^(?:<\/?(?:IfModule|Files|FilesMatch|RequireAll|RequireAny|RequireNone|LimitExcept|Limit)\b[^>\n]*>'
+            . '|(?:Require|Order|Deny|Allow|Satisfy|AuthType|AuthName|AuthUserFile|AuthGroupFile|AuthBasicProvider|ErrorDocument)\s+\S[^\n]*'
+            . '|Options\s+(?:-(?:Indexes|ExecCGI|Includes|MultiViews|FollowSymLinks)\s*)+)$/i';
+
+        if ('.htaccess' !== $name) {
+            return self::is_inert_ini($text);
+        }
+
+        foreach (preg_split('/\r\n|\n|\r/', $text) as $line) {
+            $line = trim($line);
+
+            if ('' === $line || '#' === $line[0]) {
+                continue;
+            }
+
+            if ('\\' === substr($line, -1) || 1 !== preg_match($allowed, $line)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * A php.ini or .user.ini that only sets limits, error handling and OPcache.
+     *
+     * By allowlist. Whatever can load code or change what runs is not in it:
+     * auto_prepend_file, auto_append_file, extension, any zend_extension but the
+     * bare name of OPcache (a path is how a planted module is loaded), user_ini,
+     * open_basedir, disable_functions, allow_url_include.
+     *
+     * @param string $text The file.
+     * @return bool
+     * @since  3.9.10
+     */
+    private static function is_inert_ini(string $text): bool
+    {
+        $keys = '(?:memory_limit|upload_max_filesize|post_max_size|max_execution_time|max_input_time|max_input_vars|max_file_uploads'
+            . '|file_uploads|display_errors|display_startup_errors|log_errors|error_reporting|html_errors|date\.timezone|default_charset'
+            . '|short_open_tag|safe_mode|output_buffering|zlib\.output_compression|realpath_cache_size|realpath_cache_ttl'
+            . '|session\.[a-z_.]+|opcache\.[a-z_.]+)';
+
+        $seen = false;
+
+        foreach (preg_split('/\r\n|\n|\r/', $text) as $line) {
+            $line = trim($line);
+
+            if ('' === $line || ';' === $line[0] || '#' === $line[0] || 1 === preg_match('/^\[[A-Za-z0-9 _.\-]+\]$/', $line)) {
+                continue;
+            }
+
+            if (1 === preg_match('/^zend_extension\s*=\s*["\']?(?:opcache(?:\.so|\.dll)?)["\']?\s*(?:[;#].*)?$/i', $line)) {
+                $seen = true;
+                continue;
+            }
+
+            if (1 !== preg_match('/^' . $keys . '\s*=\s*[^\r\n]{0,200}$/i', $line)) {
+                return false;
+            }
+
+            $seen = true;
+        }
+
+        return $seen;
     }
 
     /**

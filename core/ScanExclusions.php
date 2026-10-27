@@ -578,6 +578,14 @@ class ScanExclusions
             ];
         }
 
+        if (is_dir(PathMap::content_dir() . '/imunify-security')) {
+            $rows[] = [
+                'label'  => __('Imunify\'s rule store', 'forge12-security'),
+                'path'   => $content . '/imunify-security',
+                'reason' => __('Another security product\'s rule set. It holds attack patterns as data for the same reason this plugin does.', 'forge12-security'),
+            ];
+        }
+
         return $rows;
     }
 

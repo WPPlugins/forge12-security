@@ -6,6 +6,16 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.10 =
+Fewer reports about files that are not a danger: access rules, PHP limits, library code and plugin updates are told apart from attacks.
+
+* A .htaccess in wp-admin, wp-includes or the installation root was reported as an executable file that WordPress never published, at critical severity, by its name alone. That is right for a planted one, and wrong for the access rules a hardening plugin writes on purpose. A file now counts as access control only when every line is an access directive (require, order, deny, allow, satisfy, authentication, error documents, options that switch features off). Anything else, such as a handler, a type, a PHP value, a prepend, a rewrite, a redirect or a header, keeps the critical verdict. The file is still listed.
+* The same goes for a php.ini or .user.ini that only sets limits, error handling and OPcache. One that can load code (a prepend or append file, an extension, a module given by path, switched-off function limits) stays critical.
+* Six malware signatures asked only for a word "somewhere near" another one and reported well-known libraries: Symfony Process, the PEAR copy in UpdraftPlus and Matomo, Matomo's system summary. They now ask for what they are named after: a shell started by proc_open, a sort callback that is assert or system, dl() with a module or request data, a decoded string run by a bitwise xor, an admin_init callback that creates an administrator, a variable called with request data. The attacks stay detected.
+* Imunify's rule store (wp-content/imunify-security) is not read as code, like Wordfence's.
+* A plugin that a remote tool updates changed all its files in the eyes of the check against the recorded state, and it was reported again at every scan. When the version of a plugin has changed since the scan before, its changed files are now recorded again and the update is written to the log. A file that changes while the version stays the same is still reported.
+* The Changelog section of readme.txt was longer than the 5000 characters the plugin directory shows. Older entries are in changelog.txt.
+
 = 3.9.9 =
 A plugin file that is exactly what its author published is no longer reported as modified.
 
