@@ -292,43 +292,42 @@ class Extension_Scanner_UpdateGuard extends BaseControllerComponent
      */
     private function hash_matches(string $path, array $expected): bool
     {
-        $sha = $this->first_hash($expected['sha256'] ?? null);
+        // A list holds every hash that is valid for this file; the installed one may be any of them.
+        $sha = $this->all_hashes($expected['sha256'] ?? null);
 
-        if ('' !== $sha) {
-            return hash_equals($sha, strtolower((string) @hash_file('sha256', $path)));
+        if ([] !== $sha) {
+            return in_array(strtolower((string) @hash_file('sha256', $path)), $sha, true);
         }
 
-        $md5 = $this->first_hash($expected['md5'] ?? null);
+        $md5 = $this->all_hashes($expected['md5'] ?? null);
 
-        if ('' !== $md5) {
-            return hash_equals($md5, strtolower((string) @md5_file($path)));
+        if ([] !== $md5) {
+            return in_array(strtolower((string) @md5_file($path)), $md5, true);
         }
 
         return true;
     }
 
     /**
-     * One hash out of a manifest field, whichever shape it arrived in.
+     * Every hash of a manifest field, whichever shape it arrived in.
      *
-     * WordPress.org writes a plain string: "sha256": "63553e7f…". Some tooling
-     * around this format writes a list instead. Both have to work, and the
-     * naive `$field[0] ?? $field` does not: indexing a *string* with [0] yields
-     * its first character, and `??` never fires because "6" is not null. Every
-     * file then compares one character against a full hash and comes back
-     * altered — which is exactly what happened, and what a mocked manifest
-     * could never have shown, because the mock was written to the same wrong
-     * assumption as the code.
-     *
-     * @param mixed $field The manifest value.
-     * @return string Lowercased hash, or '' when there is none.
+     * @param mixed $field The manifest value: a hash or a list of hashes.
+     * @return array<int, string> Lowercased, trimmed, without empty entries.
      */
-    private function first_hash(mixed $field): string
+    private function all_hashes(mixed $field): array
     {
-        if (is_array($field)) {
-            $field = reset($field);
+        $list = is_array($field) ? $field : [$field];
+        $out  = [];
+
+        foreach ($list as $hash) {
+            $hash = is_string($hash) ? strtolower(trim($hash)) : '';
+
+            if ('' !== $hash) {
+                $out[] = $hash;
+            }
         }
 
-        return is_string($field) ? strtolower(trim($field)) : '';
+        return $out;
     }
 
     /**

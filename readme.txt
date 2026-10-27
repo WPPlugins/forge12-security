@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.8
+Stable tag: 3.9.9
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,11 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.9.9 =
+A plugin file that is exactly what its author published is no longer reported as modified.
+
+* WordPress.org sometimes publishes two valid hashes for one file, when its published revision changed within a release. The check read only one of them, or the list as if it were a single value, so an unchanged file was reported as modified while "View differences" showed nothing. A file is now clean when it matches any published hash, for plugins, themes, the check after an update and the test whether a file is the published original. A file that matches none is still reported.
+
 = 3.9.8 =
 The lists of what the scanner looks for no longer trip a web host's virus scanner.
 
@@ -301,6 +306,9 @@ The hourly check no longer reports or blocks the firewall loader that Forge12 Se
 * A loader or configuration file that an earlier version already put on the block list is taken off it again, together with its finding, at the next hourly check or scan. A file that matched a malware rule stays listed wherever it lies.
 
 == Upgrade Notice ==
+
+= 3.9.9 =
+Update if a plugin file is reported as modified although View differences shows no difference: the check now accepts every hash WordPress.org publishes for a file.
 
 = 3.9.8 =
 The scanner's signature file and changelog no longer look like malware to a web host's virus scanner; detection is unchanged.

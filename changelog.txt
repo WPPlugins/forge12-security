@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.9.9 =
+A plugin file that is exactly what its author published is no longer reported as modified.
+
+* WordPress.org sometimes publishes two valid hashes for one file, when its published revision changed within a release. The check read only one of them, or the list as if it were a single value, so an unchanged file was reported as modified while "View differences" showed nothing. A file is now clean when it matches any published hash, for plugins, themes, the check after an update and the test whether a file is the published original. A file that matches none is still reported.
+
 = 3.9.8 =
 The lists of what the scanner looks for no longer trip a web host's virus scanner.
 

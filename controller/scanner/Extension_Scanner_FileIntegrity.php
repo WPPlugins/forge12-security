@@ -1831,6 +1831,36 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * @since  3.3.2
      */
     /**
+     * Every md5 WordPress.org publishes for one file.
+     *
+     * The checksum files usually hold one string. For a file whose published
+     * revision changed within one release they hold a list, and the installed
+     * file may match any of its entries. Reading only the first, or the list as
+     * if it were a string, reported such a file as modified while it was
+     * byte for byte what the author shipped.
+     *
+     * @param mixed $entry The manifest entry: a hash, or an array with an "md5" that is a hash or a list.
+     * @return array<int, string> Lowercase hashes, empty when none is published.
+     * @since  3.9.9
+     */
+    public static function published_md5s($entry): array
+    {
+        $field = is_array($entry) ? ($entry['md5'] ?? '') : $entry;
+        $list  = is_array($field) ? $field : [$field];
+        $out   = [];
+
+        foreach ($list as $hash) {
+            $hash = is_string($hash) ? strtolower(trim($hash)) : '';
+
+            if (1 === preg_match('/^[a-f0-9]{32}$/D', $hash) && !in_array($hash, $out, true)) {
+                $out[] = $hash;
+            }
+        }
+
+        return $out;
+    }
+
+    /**
      * Is a difference in this file worth reporting?
      *
      * @param string $relative_path The file's path.
@@ -3054,11 +3084,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $excluded = 0;
 
         foreach ($checksums as $file => $hash_info) {
-            $expected_hash = is_array($hash_info) ? ($hash_info['md5'] ?? '') : (string) $hash_info;
+            // WordPress.org may publish several valid hashes for one file (a list under "md5").
+            $published = self::published_md5s($hash_info);
 
-            if (empty($expected_hash)) {
+            if ([] === $published) {
                 continue;
             }
+
+            $expected_hash = $published[0];
 
             $relative_path = 'wp-content/plugins/' . $slug . '/' . $file;
             $absolute_path = PathMap::to_absolute($relative_path);
@@ -3093,8 +3126,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $current_hash = md5_file($absolute_path);
             $file_size = (int) filesize($absolute_path);
 
-            if ($current_hash === $expected_hash) {
-                $status = 'clean';
+            if (in_array($current_hash, $published, true)) {
+                $status        = 'clean';
+                $expected_hash = $current_hash;
             } elseif (self::is_soft_change($relative_path)) {
                 // Recorded as clean, not as a finding: the published hash is
                 // for a different revision of this file than the one that was
@@ -3506,11 +3540,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $excluded = 0;
 
         foreach ($checksums as $file => $hash_info) {
-            $expected_hash = is_array($hash_info) ? ($hash_info['md5'] ?? '') : (string) $hash_info;
+            // WordPress.org may publish several valid hashes for one file (a list under "md5").
+            $published = self::published_md5s($hash_info);
 
-            if (empty($expected_hash)) {
+            if ([] === $published) {
                 continue;
             }
+
+            $expected_hash = $published[0];
 
             $relative_path = 'wp-content/themes/' . $theme_slug . '/' . $file;
             $absolute_path = PathMap::to_absolute($relative_path);
@@ -3541,8 +3578,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $current_hash = md5_file($absolute_path);
             $file_size = (int) filesize($absolute_path);
 
-            if ($current_hash === $expected_hash) {
-                $status = 'clean';
+            if (in_array($current_hash, $published, true)) {
+                $status        = 'clean';
+                $expected_hash = $current_hash;
             } elseif (self::is_soft_change($relative_path)) {
                 $status = 'clean';
                 $soft_changes++;
@@ -5136,11 +5174,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $expected = $this->published_checksum_for($relative);
 
-        if ('' === $expected) {
+        if ([] === $expected) {
             return false;
         }
 
-        return hash_equals($expected, (string) md5_file($absolute_path));
+        return in_array((string) md5_file($absolute_path), $expected, true);
     }
 
     /**
@@ -5158,17 +5196,17 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     {
         $relative = PathMap::to_relative($absolute_path);
 
-        return '' !== $relative && '' !== $this->published_checksum_for($relative);
+        return '' !== $relative && [] !== $this->published_checksum_for($relative);
     }
 
     /**
      * The published md5 for an ABSPATH-relative path, or an empty string.
      *
      * @param string $relative ABSPATH-relative path with forward slashes.
-     * @return string The expected md5, or '' when nothing is published for it.
+     * @return array<int, string> The published md5 values, empty when nothing is published for it.
      * @since  3.3.0
      */
-    private function published_checksum_for(string $relative): string
+    private function published_checksum_for(string $relative): array
     {
         foreach ([['wp-content/plugins/', 'plugin'], ['wp-content/themes/', 'theme']] as [$prefix, $type]) {
             if (0 !== strpos($relative, $prefix)) {
@@ -5179,7 +5217,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $slash = strpos($rest, '/');
 
             if (false === $slash) {
-                return ''; // A loose file directly in plugins/ or themes/.
+                return []; // A loose file directly in plugins/ or themes/.
             }
 
             $slug = substr($rest, 0, $slash);
@@ -5187,7 +5225,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $version = $this->installed_version($type, $slug);
 
             if ('' === $version) {
-                return '';
+                return [];
             }
 
             $checksums = ('plugin' === $type)
@@ -5197,10 +5235,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $entry = $checksums[$inner] ?? null;
 
             if (null === $entry) {
-                return '';
+                return [];
             }
 
-            return is_array($entry) ? (string) ($entry['md5'] ?? '') : (string) $entry;
+            return self::published_md5s($entry);
         }
 
         // A plugin the host dropped into mu-plugins is still that plugin, and
@@ -5212,7 +5250,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         // Anything else is core territory.
         $core = $this->get_core_checksums();
 
-        return isset($core[$relative]) ? (string) $core[$relative] : '';
+        return isset($core[$relative]) ? self::published_md5s($core[$relative]) : [];
     }
 
     /**
@@ -5235,10 +5273,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * as it was before.
      *
      * @param string $relative Path relative to wp-content/mu-plugins/.
-     * @return string The expected md5, or '' when nothing is published for it.
+     * @return array<int, string> The published md5 values, empty when nothing is published for it.
      * @since  3.3.49
      */
-    private function mu_plugin_checksum_for(string $relative): string
+    private function mu_plugin_checksum_for(string $relative): array
     {
         $segments = explode('/', $relative);
 
@@ -5263,10 +5301,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 continue;
             }
 
-            return is_array($entry) ? (string) ($entry['md5'] ?? '') : (string) $entry;
+            return self::published_md5s($entry);
         }
 
-        return '';
+        return [];
     }
 
     /**
