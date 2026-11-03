@@ -1,11 +1,17 @@
+import { useEffect, useState } from '@wordpress/element';
 import { Link, useLocation } from 'react-router-dom';
-import { __ } from '@wordpress/i18n';
-import { ChevronRight, IdCard } from 'lucide-react';
+import { __, sprintf } from '@wordpress/i18n';
+import { ChevronRight, IdCard, ShieldAlert } from 'lucide-react';
+import api from '../utils/api';
 import { ROUTES } from '../utils/constants';
 import { getPageTitle } from '../utils/pageTitles';
 
+/** Seconds between two questions whether an attack is going on. */
+const ATTACK_POLL_MS = 60000;
+
 /**
- * The thin strip above every page: where you are, and a way to the data protection page.
+ * The thin strip above every page: where you are, a badge while an attack is going on, and a way to the
+ * data protection page.
  *
  * It decides nothing and saves nothing. Each page keeps its own title, its own buttons and its
  * own saving.
@@ -13,6 +19,36 @@ import { getPageTitle } from '../utils/pageTitles';
 const PageHeader = () => {
     const { pathname } = useLocation();
     const title = getPageTitle(pathname);
+    const [attack, setAttack] = useState(null);
+
+    // Asked once a minute while the interface is open; nothing is asked of a page nobody looks at.
+    useEffect(() => {
+        let alive = true;
+        let timer = null;
+
+        const ask = async () => {
+            try {
+                const answer = await api.get('/dashboard/attack');
+
+                if (alive) {
+                    setAttack(answer);
+                }
+            } catch (e) {
+                // No answer is no badge; the page does not complain about a header that could not ask.
+            }
+
+            if (alive) {
+                timer = setTimeout(ask, ATTACK_POLL_MS);
+            }
+        };
+
+        ask();
+
+        return () => {
+            alive = false;
+            clearTimeout(timer);
+        };
+    }, []);
 
     return (
         <header className="f12-pagebar" role="banner" aria-label={__('Page header', 'forge12-security')}>
@@ -25,6 +61,19 @@ const PageHeader = () => {
                     </>
                 )}
             </nav>
+            {attack?.active && (
+                <Link className="f12-pagebar__attack" to={ROUTES.LOGS} role="status">
+                    <ShieldAlert size={14} aria-hidden="true" />
+                    <span>
+                        {sprintf(
+                            /* translators: 1: number of refused requests, 2: minutes */
+                            __('Attack in progress: %1$d requests turned away in %2$d minutes', 'forge12-security'),
+                            attack.count,
+                            attack.window
+                        )}
+                    </span>
+                </Link>
+            )}
             {pathname !== ROUTES.PRIVACY && (
                 <Link className="f12-btn f12-btn--small f12-pagebar__link" to={ROUTES.PRIVACY}>
                     <IdCard size={14} aria-hidden="true" />

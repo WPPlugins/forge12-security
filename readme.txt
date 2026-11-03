@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.0
+Stable tag: 3.11.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.1 =
+A badge in the header of every page while an attack is going on.
+
+* While far more requests than usual are being turned away (the limit of the attack alert), the strip above every page shows "Attack in progress" with the number, and leads to the log. It appears without a mail address too and goes by itself when the requests stop. It follows the switch of the attack alert.
+* Pro can now send the attack alert to Slack and Telegram as well.
+
 = 3.11.0 =
 A new weekly report, a warning while an attack is going on, and the groundwork for Pro's loader.
 
@@ -293,6 +299,9 @@ The challenge for a false bot claim can no longer end in a loop.
 * Nothing else changes: a request that cannot be answered with a page still goes through, and no address is blocked.
 
 == Upgrade Notice ==
+
+= 3.11.1 =
+A badge shows in the plugin's pages while an attack is going on.
 
 = 3.11.0 =
 A new weekly report and a warning while an attack is going on. Best together with Forge12 Security Pro 3.10.0.

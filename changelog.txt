@@ -6,6 +6,12 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.11.1 =
+A badge in the header of every page while an attack is going on.
+
+* While far more requests than usual are being turned away (the limit of the attack alert), the strip above every page shows "Attack in progress" with the number, and leads to the log. It appears without a mail address too and goes by itself when the requests stop. It follows the switch of the attack alert.
+* Pro can now send the attack alert to Slack and Telegram as well.
+
 = 3.11.0 =
 A new weekly report, a warning while an attack is going on, and the groundwork for Pro's loader.
 

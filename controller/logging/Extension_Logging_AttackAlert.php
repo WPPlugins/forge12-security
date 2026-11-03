@@ -48,6 +48,9 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
     /** Option with the moment of the last alert. */
     private const STATE = 'f12sec_attack_alert_state';
 
+    /** Option with the last count and when it was made; the badge in the interface reads it. */
+    private const LEVEL = 'f12sec_attack_alert_level';
+
     /** Option that holds the claim while a mail is being built. */
     private const CLAIM = 'f12sec_attack_alert_claim';
 
@@ -104,7 +107,14 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
         $state     = get_option(self::STATE, []);
         $last      = is_array($state) ? (int) ($state['last'] ?? 0) : 0;
 
-        if (time() - $last < $pause) {
+        // Counted first, whoever is told: the badge in the interface shows an attack that is going on
+        // whether or not a mail is due, and a site with nobody to mail still wants to see it.
+        $events = ReportData::attacks(gmdate('Y-m-d H:i:s', time() - self::WINDOW_MINUTES * MINUTE_IN_SECONDS), 5000);
+        $count  = ReportData::total($events);
+
+        update_option(self::LEVEL, ['at' => time(), 'count' => $count, 'threshold' => $threshold], false);
+
+        if ($count < $threshold || time() - $last < $pause) {
             return false;
         }
 
@@ -112,13 +122,6 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
 
         // Where there is nobody to tell, nothing is collected and nothing is stamped.
         if ([] === $recipients && !(bool) apply_filters('forge12_security/alerts/has_channel', false, $settings)) {
-            return false;
-        }
-
-        $events = ReportData::attacks(gmdate('Y-m-d H:i:s', time() - self::WINDOW_MINUTES * MINUTE_IN_SECONDS), 5000);
-        $count  = ReportData::total($events);
-
-        if ($count < $threshold) {
             return false;
         }
 
@@ -168,6 +171,34 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
         delete_option(self::CLAIM);
 
         return true;
+    }
+
+    /**
+     * Whether an attack is going on, for the badge in the interface.
+     *
+     * Read from the count the last evaluation made. While requests are being turned away the count is renewed
+     * at least every half minute; when they stop nothing renews it, and a count older than the window it looked
+     * back over no longer says anything, so the badge goes by itself.
+     *
+     * @param array<string, mixed> $settings The plugin settings.
+     * @return array{active: bool, count: int, threshold: int, window: int, updated: int}
+     */
+    public static function status(array $settings): array
+    {
+        $level     = get_option(self::LEVEL, []);
+        $level     = is_array($level) ? $level : [];
+        $at        = (int) ($level['at'] ?? 0);
+        $count     = (int) ($level['count'] ?? 0);
+        $threshold = max(10, (int) ($settings['attack_alert_threshold'] ?? 100));
+        $fresh     = time() - $at <= self::WINDOW_MINUTES * MINUTE_IN_SECONDS;
+
+        return [
+            'active'    => !empty($settings['attack_alert_enabled']) && $fresh && $count >= $threshold,
+            'count'     => $fresh ? $count : 0,
+            'threshold' => $threshold,
+            'window'    => self::WINDOW_MINUTES,
+            'updated'   => $at,
+        ];
     }
 
     /**

@@ -214,6 +214,15 @@ class Extension_REST_Settings extends BaseControllerComponent
             ],
         ]);
 
+        register_rest_route(ControllerREST::NAMESPACE, '/dashboard/attack', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [$this, 'get_attack_status'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [],
+            ],
+        ]);
+
         register_rest_route(ControllerREST::NAMESPACE, '/security-audit', [
             [
                 'methods'             => 'GET',
@@ -543,6 +552,23 @@ class Extension_REST_Settings extends BaseControllerComponent
         ];
 
         return new \WP_REST_Response($stats, 200);
+    }
+
+    /**
+     * Whether an attack is going on: refused requests in the last ten minutes against the alert threshold.
+     *
+     * @param \WP_REST_Request $request The REST request object.
+     * @return \WP_REST_Response active, count, threshold, window and updated.
+     * @since  3.11.1
+     */
+    public function get_attack_status(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $response = new \WP_REST_Response(\Forge12\Security\Controller\Extension_Logging_AttackAlert::status(Forge12_Security::getInstance()->get_settings()));
+
+        // Asked again every minute by the page header; an answer kept by a cache would show an attack that is over.
+        $response->header('Cache-Control', 'no-store');
+
+        return $response;
     }
 
     /**

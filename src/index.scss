@@ -5403,6 +5403,36 @@
         gap: 6px;
         text-decoration: none;
     }
+
+    // Shown while requests are being turned away in numbers. Red with a border, so it does not rely on colour.
+    &__attack {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        margin-left: auto;
+        padding: 4px 10px;
+        border: 1px solid var(--f12-danger);
+        border-radius: 999px;
+        background: hsl(0 72% 51% / 0.08);
+        color: var(--f12-danger-text);
+        font-size: 12px;
+        font-weight: 600;
+        text-decoration: none;
+
+        &:hover,
+        &:focus-visible {
+            background: hsl(0 72% 51% / 0.16);
+        }
+
+        @media (prefers-reduced-motion: no-preference) {
+            svg { animation: f12-attack-pulse 1.6s ease-in-out infinite; }
+        }
+    }
+}
+
+@keyframes f12-attack-pulse {
+    0%, 100% { opacity: 1; }
+    50% { opacity: 0.45; }
 }
 
 .f12-sidebar__group {
