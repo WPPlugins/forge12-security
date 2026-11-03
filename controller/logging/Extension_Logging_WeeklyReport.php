@@ -233,6 +233,36 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
     }
 
     /**
+     * Send the report now, as a test, to the addresses given.
+     *
+     * With the figures of the last seven days of this site, so that what arrives is what the weekly mail will
+     * look like. Nothing is stamped: the week's schedule is not touched.
+     *
+     * @param string[] $recipients Addresses.
+     * @return bool Whether every copy was handed to the mail system.
+     * @since  3.11.3
+     */
+    public function send_test(array $recipients): bool
+    {
+        $data = $this->gather();
+        $host = wp_parse_url(home_url(), PHP_URL_HOST) ?: get_bloginfo('name');
+
+        $subject = sprintf(
+            /* translators: 1: the site's host name */
+            __('[Forge12 Security] Test: weekly report for %1$s', 'forge12-security'),
+            $host
+        );
+
+        $all_sent = [] !== $recipients;
+
+        foreach ($recipients as $email) {
+            $all_sent = wp_mail($email, $subject, $this->build_html($data, $host, $email, true), ['Content-Type: text/html; charset=UTF-8']) && $all_sent;
+        }
+
+        return $all_sent;
+    }
+
+    /**
      * The week's figures.
      *
      * @return array
@@ -352,7 +382,7 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
      * @return string
      * @since  3.3.15
      */
-    private function build_html(array $data, string $host, string $recipient): string
+    private function build_html(array $data, string $host, string $recipient, bool $test = false): string
     {
         // Whoever builds the data (a filter, a test) need not know every list; what is missing is empty.
         $data += [
@@ -371,6 +401,13 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
         $t     = $data['totals'];
         $brand = $this->branding();
         $body  = '';
+
+        if ($test) {
+            $body .= MailLayout::notice(
+                __('This is a test', 'forge12-security'),
+                __('Sent from the settings with the figures of the last seven days. The weekly report looks like this.', 'forge12-security')
+            );
+        }
 
         if ('critical' === ($data['cron']['state'] ?? '')) {
             $body .= MailLayout::notice(

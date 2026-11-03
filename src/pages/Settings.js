@@ -158,14 +158,33 @@ const Settings = () => {
 
                 <div className="f12-form-group" style={{ marginTop: 16 }}>
                     <label>{__('Test Email', 'forge12-security')}</label>
-                    <button
-                        className="f12-btn f12-btn--small"
-                        onClick={() => testNotification('email')}
-                        disabled={testingChannel === 'email'}
-                    >
-                        {testingChannel === 'email' && <span className="f12-spinner" />}
-                        {__('Send Test Email', 'forge12-security')}
-                    </button>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                        <button
+                            className="f12-btn f12-btn--small"
+                            onClick={() => testNotification('email')}
+                            disabled={testingChannel === 'email'}
+                        >
+                            {testingChannel === 'email' && <span className="f12-spinner" />}
+                            {__('Send Test Email', 'forge12-security')}
+                        </button>
+                        <button
+                            className="f12-btn f12-btn--small"
+                            onClick={() => testNotification('report')}
+                            disabled={testingChannel === 'report'}
+                        >
+                            {testingChannel === 'report' && <span className="f12-spinner" />}
+                            {__('Send Test Report', 'forge12-security')}
+                        </button>
+                        <button
+                            className="f12-btn f12-btn--small"
+                            onClick={() => testNotification('attack')}
+                            disabled={testingChannel === 'attack'}
+                        >
+                            {testingChannel === 'attack' && <span className="f12-spinner" />}
+                            {__('Send Test Attack Alert', 'forge12-security')}
+                        </button>
+                    </div>
+                    <small>{__('The report and the attack alert go to the notification address with the figures of the last seven days, so you can see how the mails look.', 'forge12-security')}</small>
                 </div>
             </Card>
 

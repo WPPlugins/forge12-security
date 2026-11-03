@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.2
+Stable tag: 3.11.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,12 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.3 =
+Limiting sessions no longer ends the session you just opened; the weekly report and the attack alert can be sent as a test.
+
+* Fixed: with "Limit sessions" switched on (Hardening), a login ended the very session it had just opened, so users were sent back to the login form and could not sign in. The option now ends the other sessions of the user and keeps the new one.
+* New: on the notification settings, "Send Test Report" and "Send Test Attack Alert" send both mails to the notification address, so you can see how they look. A test starts no pause and tells no other channel. The test email is laid out like the other mails and goes to every address in the list.
+
 = 3.11.2 =
 One question about the attack alert, asked once.
 
@@ -283,20 +289,10 @@ Addresses that the request limit, the sign-in lockout and the decoy URLs blocked
 
 * The update removes the blocks that those parts had written to the block list and no longer enforces them. Until now such an entry went on refusing the visitor for up to a day after the update that stopped creating them. Addresses you blocked yourself stay.
 
-= 3.10.0 =
-A visitor is asked to prove a short check instead of being shut out.
-
-* A false bot claim, the request limit, a decoy URL and the sign-in lockout no longer put an address on the block list. A visitor looking at a page gets a short check; any other request (a file, an AJAX call, a form post) is refused once and judged afresh the next time. A visitor who holds a pass is not limited until the count passes one and a half times the limit.
-* The check solves itself in the browser. Where it cannot, the visitor can solve a sum or answer a question (German and English; other languages get English). It works without JavaScript, sets no cookie and contacts no other website.
-* After several wrong answers a page lets the visitor ask the operator for access. Under Firewall, Challenge, you see these requests, let a visitor through for a limited time and add exceptions for an address range or a path. Every exception has a reason and an end date. An address range is at least a /24 (IPv4) or a /48 (IPv6).
-* Sign-in: a locked-out address is asked for the check instead of being turned away for 15 minutes. Solving it ends the lockout and is used up with it, so each new series of failed attempts needs a new one.
-* The duration settings for request-limit blocks no longer have an effect, because nothing is blocked there any more.
-* A visitor who answers wrongly over and over is held back for a while: after 20 wrong answers within a day (per visitor, never per account) the page for asking the operator replaces new tasks for 15 minutes. Both numbers are set under Firewall, Challenge; 0 switches the timeout off.
-* A task that ran out of time before it was sent now says so and is not counted as a wrong answer.
-* The address lists that crawler operators publish about themselves are now fetched once a week by default, so bot verification does not go quiet when the shipped list ages out. It can be switched off under Firewall, Bot verification, and the privacy page lists it. The shipped lists are refreshed.
-* The privacy page lists what the check keeps on the server and for how long.
-
 == Upgrade Notice ==
+
+= 3.11.3 =
+Fixes a login problem when "Limit sessions" is switched on, and adds test buttons for the report and the attack alert.
 
 = 3.11.2 =
 Asks once for an address for the attack alert where none is set.

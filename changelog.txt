@@ -6,6 +6,12 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.11.3 =
+Limiting sessions no longer ends the session you just opened; the weekly report and the attack alert can be sent as a test.
+
+* Fixed: with "Limit sessions" switched on (Hardening), a login ended the very session it had just opened, so users were sent back to the login form and could not sign in. The option now ends the other sessions of the user and keeps the new one.
+* New: on the notification settings, "Send Test Report" and "Send Test Attack Alert" send both mails to the notification address, so you can see how they look. A test starts no pause and tells no other channel. The test email is laid out like the other mails and goes to every address in the list.
+
 = 3.11.2 =
 One question about the attack alert, asked once.
 

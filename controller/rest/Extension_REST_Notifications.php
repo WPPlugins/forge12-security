@@ -10,7 +10,9 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Forge12\Security\Core\AlertRecipients;
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\MailLayout;
 use Forge12\Security\Forge12_Security;
 
 /**
@@ -45,6 +47,26 @@ class Extension_REST_Notifications extends BaseControllerComponent
             [
                 'methods'             => 'POST',
                 'callback'            => [$this, 'send_test_email'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [],
+            ],
+        ]);
+
+        // The weekly report and the attack alert, sent now to the notification address, so what the mails look like
+        // can be seen without waiting for a week or for an attack.
+        register_rest_route(ControllerREST::NAMESPACE, '/notifications/test/report', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'send_test_report'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [],
+            ],
+        ]);
+
+        register_rest_route(ControllerREST::NAMESPACE, '/notifications/test/attack', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'send_test_attack'],
                 'permission_callback' => [$this, 'check_permission'],
                 'args'                => [],
             ],
@@ -132,6 +154,90 @@ class Extension_REST_Notifications extends BaseControllerComponent
     }
 
     /**
+     * Send the weekly report now, as a test.
+     *
+     * @param \WP_REST_Request $request The REST request object.
+     * @return \WP_REST_Response
+     * @since  3.11.3
+     */
+    public function send_test_report(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $to = $this->test_recipients();
+
+        if ($to instanceof \WP_REST_Response) {
+            return $to;
+        }
+
+        $report = Forge12_Security::getInstance()->get_controller(ControllerLogging::class)->get_extension('weekly_report');
+
+        return $this->test_answer(null !== $report && $report->send_test($to), $to);
+    }
+
+    /**
+     * Send the attack alert now, as a test.
+     *
+     * @param \WP_REST_Request $request The REST request object.
+     * @return \WP_REST_Response
+     * @since  3.11.3
+     */
+    public function send_test_attack(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $to = $this->test_recipients();
+
+        if ($to instanceof \WP_REST_Response) {
+            return $to;
+        }
+
+        $alert = Forge12_Security::getInstance()->get_controller(ControllerLogging::class)->get_extension('attack_alert');
+
+        return $this->test_answer(null !== $alert && $alert->send_test($to), $to);
+    }
+
+    /**
+     * The addresses a test goes to: the notification address, as the test email does, one copy each.
+     *
+     * @return string[]|\WP_REST_Response The addresses, or the answer to give when there are none.
+     */
+    private function test_recipients()
+    {
+        $settings = Forge12_Security::getInstance()->get_settings();
+        $to       = AlertRecipients::active((string) ($settings['notification_email'] ?? ''));
+
+        if ([] === $to) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => __('No notification email address configured. Please set one in the settings first.', 'forge12-security'),
+            ], 400);
+        }
+
+        return $to;
+    }
+
+    /**
+     * @param bool     $sent Whether the mail system took every copy.
+     * @param string[] $to   The addresses.
+     * @return \WP_REST_Response
+     */
+    private function test_answer(bool $sent, array $to): \WP_REST_Response
+    {
+        if ($sent) {
+            return new \WP_REST_Response([
+                'success' => true,
+                'message' => sprintf(
+                    /* translators: %s: email address(es) */
+                    __('Test email sent successfully to %s.', 'forge12-security'),
+                    implode(', ', $to)
+                ),
+            ], 200);
+        }
+
+        return new \WP_REST_Response([
+            'success' => false,
+            'message' => __('Failed to send test email. Please check your WordPress email configuration.', 'forge12-security'),
+        ], 500);
+    }
+
+    /**
      * Send a test email to the configured notification address.
      *
      * Verifies that the notification email setting is configured, then sends
@@ -143,23 +249,11 @@ class Extension_REST_Notifications extends BaseControllerComponent
      */
     public function send_test_email(\WP_REST_Request $request): \WP_REST_Response
     {
-        $app = Forge12_Security::getInstance();
-        $settings = $app->get_settings();
+        // One copy for each address of the setting. The list is comma separated, and a list is not one valid address.
+        $to = $this->test_recipients();
 
-        $email = $settings['notification_email'] ?? '';
-
-        if (empty($email)) {
-            return new \WP_REST_Response([
-                'success' => false,
-                'message' => __('No notification email address configured. Please set one in the settings first.', 'forge12-security'),
-            ], 400);
-        }
-
-        if (!is_email($email)) {
-            return new \WP_REST_Response([
-                'success' => false,
-                'message' => __('The configured notification email address is not valid.', 'forge12-security'),
-            ], 400);
+        if ($to instanceof \WP_REST_Response) {
+            return $to;
         }
 
         $site_name = get_bloginfo('name');
@@ -168,47 +262,28 @@ class Extension_REST_Notifications extends BaseControllerComponent
         /* translators: %s: site name */
         $subject = sprintf(__('[%s] Security Notification Test', 'forge12-security'), $site_name);
 
-        $body = '<!DOCTYPE html>'
-            . '<html lang="en"><head><meta charset="UTF-8"></head>'
-            . '<body style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#f0f2f5;padding:20px;">'
-            . '<div style="max-width:600px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.08);">'
-            . '<div style="background:#2271b1;padding:20px 24px;color:#fff;">'
-            . '<h1 style="margin:0;font-size:18px;">&#128737; ' . esc_html($site_name) . ' Security</h1>'
-            . '</div>'
-            . '<div style="padding:24px;">'
-            . '<h2 style="margin:0 0 16px;color:#1d2327;font-size:16px;">' . esc_html__('Test Notification', 'forge12-security') . '</h2>'
-            . '<p style="color:#50575e;line-height:1.6;">'
-            . esc_html__('This is a test email from Forge12 Security. If you received this message, your email notifications are configured correctly.', 'forge12-security')
-            . '</p>'
-            . '<p style="color:#a7aaad;font-size:13px;margin-top:16px;">'
-            /* translators: %s: timestamp */
-            . sprintf(esc_html__('Sent at: %s', 'forge12-security'), esc_html($timestamp))
-            . '</p>'
-            . '</div>'
-            . '<div style="padding:16px 24px;text-align:center;color:#a7aaad;font-size:12px;border-top:1px solid #f0f0f0;">'
-            . esc_html__('This is an automated notification from Forge12 Security.', 'forge12-security')
-            . '</div>'
-            . '</div>'
-            . '</body></html>';
+        // Same tables as the report and the alert: the first version of this mail was built of divs and
+        // arrived without margins in help desks and Outlook.
+        $body = MailLayout::page(
+            MailLayout::brand(),
+            __('Test Notification', 'forge12-security'),
+            $site_name,
+            MailLayout::paragraph(__('This is a test email from Forge12 Security. If you received this message, your email notifications are configured correctly.', 'forge12-security'))
+            . MailLayout::paragraph(sprintf(
+                /* translators: %s: timestamp */
+                __('Sent at: %s', 'forge12-security'),
+                $timestamp
+            ), true)
+        );
 
         $headers = ['Content-Type: text/html; charset=UTF-8'];
 
-        $sent = wp_mail($email, $subject, $body, $headers);
+        $sent = true;
 
-        if ($sent) {
-            return new \WP_REST_Response([
-                'success' => true,
-                'message' => sprintf(
-                    /* translators: %s: email address */
-                    __('Test email sent successfully to %s.', 'forge12-security'),
-                    $email
-                ),
-            ], 200);
+        foreach ($to as $email) {
+            $sent = wp_mail($email, $subject, $body, $headers) && $sent;
         }
 
-        return new \WP_REST_Response([
-            'success' => false,
-            'message' => __('Failed to send test email. Please check your WordPress email configuration.', 'forge12-security'),
-        ], 500);
+        return $this->test_answer($sent, $to);
     }
 }

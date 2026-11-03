@@ -202,6 +202,64 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
     }
 
     /**
+     * Send the alert now, as a test, to the addresses given.
+     *
+     * From what this site turned away in the last seven days; where that is nothing, with example figures,
+     * and the mail says which. Nothing is stamped, nobody else is told (no channel, no hook) and the pause
+     * of a real alert is not started.
+     *
+     * @param string[] $recipients Addresses.
+     * @return bool Whether every copy was handed to the mail system.
+     * @since  3.11.3
+     */
+    public function send_test(array $recipients): bool
+    {
+        $host   = wp_parse_url(home_url(), PHP_URL_HOST) ?: get_bloginfo('name');
+        $events = ReportData::attacks(gmdate('Y-m-d H:i:s', time() - WEEK_IN_SECONDS), 5000);
+        $real   = [] !== $events;
+
+        if ($real) {
+            $data = [
+                'host'      => $host,
+                'count'     => ReportData::total($events),
+                'usual'     => 0,
+                'events'    => $events,
+                'reasons'   => ReportData::top_reasons($events, 5),
+                'addresses' => ReportData::top_addresses($events, 5),
+                'hidden'    => ReportData::unresolved($events),
+                'countries' => ReportData::top_countries($events, 5),
+                'recent'    => ReportData::recent($events, 10),
+            ];
+        } else {
+            $data = [
+                'host'      => $host,
+                'count'     => 218,
+                'usual'     => 7,
+                'events'    => [],
+                'reasons'   => [['reason' => __('Example rule', 'forge12-security'), 'count' => 150], ['reason' => __('Request limit', 'forge12-security'), 'count' => 68]],
+                'addresses' => [['address' => '203.0.113.0/24', 'country' => '', 'count' => 200]],
+                'hidden'    => 0,
+                'countries' => [],
+                'recent'    => [['at' => gmdate('Y-m-d H:i:s'), 'type' => 'waf_blocked', 'hash' => '', 'address' => '203.0.113.0/24', 'country' => '', 'reason' => __('Example rule', 'forge12-security'), 'weight' => 1]],
+            ];
+        }
+
+        $subject = sprintf(
+            /* translators: %s: the site's host name */
+            __('[Forge12 Security] Test: increased attack rate on %s', 'forge12-security'),
+            $host
+        );
+
+        $all_sent = [] !== $recipients;
+
+        foreach ($recipients as $email) {
+            $all_sent = wp_mail($email, $subject, $this->html($data, $email, $real ? 'real' : 'example'), ['Content-Type: text/html; charset=UTF-8']) && $all_sent;
+        }
+
+        return $all_sent;
+    }
+
+    /**
      * What the last day looked like before this alert: refused requests per ten minutes.
      *
      * @param int $now_count The count of the last ten minutes, left out of the average.
@@ -244,9 +302,20 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
      * @param string               $recipient The address this copy goes to.
      * @return string
      */
-    private function html(array $data, string $recipient): string
+    private function html(array $data, string $recipient, string $test = ''): string
     {
-        $body = MailLayout::paragraph(
+        $body = '';
+
+        if ('' !== $test) {
+            $body .= MailLayout::notice(
+                __('This is a test', 'forge12-security'),
+                'real' === $test
+                    ? __('Sent from the settings with what this site turned away in the last seven days. A real alert looks like this.', 'forge12-security')
+                    : __('Sent from the settings with example figures, because nothing was turned away in the last seven days. A real alert looks like this.', 'forge12-security')
+            );
+        }
+
+        $body .= MailLayout::paragraph(
             sprintf(
                 /* translators: 1: number of refused requests, 2: minutes */
                 __('In the last %2$d minutes this site turned away %1$d requests. That is more than usual, so you are told now and not in the weekly report.', 'forge12-security'),

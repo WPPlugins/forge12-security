@@ -58,6 +58,8 @@ class Extension_Hardening_Content extends BaseControllerComponent
         }
 
         if (!empty($settings['hardening_limit_sessions'])) {
+            // The new session's token is known when its cookie is set, not yet from the request.
+            add_action('set_logged_in_cookie', [$this, 'remember_new_session'], 10, 6);
             add_action('wp_login', [$this, 'destroy_other_sessions'], 10, 2);
         }
     }
@@ -103,8 +105,31 @@ class Extension_Hardening_Content extends BaseControllerComponent
         }, 10, 2);
     }
 
+    /** @var string Token of the session that was just opened by this login. */
+    private string $new_session_token = '';
+
+    /**
+     * Remember the token of the session the login has just opened.
+     *
+     * @param string $logged_in_cookie Cookie value.
+     * @param int    $expire           Expiry of the cookie.
+     * @param int    $expiration       Expiry of the session.
+     * @param int    $user_id          User ID.
+     * @param string $scheme           Cookie scheme.
+     * @param string $token            Session token.
+     * @return void
+     * @since  3.11.3
+     */
+    public function remember_new_session(string $logged_in_cookie, int $expire, int $expiration, int $user_id, string $scheme, string $token = ''): void
+    {
+        $this->new_session_token = $token;
+    }
+
     /**
      * Destroy all other sessions for the user on login, enforcing single-session policy.
+     *
+     * Keeps the session this login opened. Without its token nothing is destroyed: the request does not carry the
+     * new cookie yet, and destroying "all but nothing" would end the session just opened.
      *
      * @param string   $user_login The username.
      * @param \WP_User $user       The authenticated user object.
@@ -112,7 +137,13 @@ class Extension_Hardening_Content extends BaseControllerComponent
      */
     public function destroy_other_sessions(string $user_login, \WP_User $user): void
     {
-        $sessions = \WP_Session_Tokens::get_instance($user->ID);
-        $sessions->destroy_others(wp_get_session_token());
+        $token = '' !== $this->new_session_token ? $this->new_session_token : wp_get_session_token();
+
+        if ('' === $token) {
+            return;
+        }
+
+        \WP_Session_Tokens::get_instance($user->ID)->destroy_others($token);
+        $this->new_session_token = '';
     }
 }
