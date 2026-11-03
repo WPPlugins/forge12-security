@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.1
+Stable tag: 3.11.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,11 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.2 =
+One question about the attack alert, asked once.
+
+* A site that has no alert address and had said no to the first question is now asked once whether the attack alert may email it. The first question names the attack alert too. Yes sets the address and keeps the findings that are sent at critical only; No is remembered and not asked again. Nothing is asked where an address or another channel is set up, or where the attack alert is switched off.
+
 = 3.11.1 =
 A badge in the header of every page while an attack is going on.
 
@@ -291,14 +296,10 @@ A visitor is asked to prove a short check instead of being shut out.
 * The address lists that crawler operators publish about themselves are now fetched once a week by default, so bot verification does not go quiet when the shipped list ages out. It can be switched off under Firewall, Bot verification, and the privacy page lists it. The shipped lists are refreshed.
 * The privacy page lists what the check keeps on the server and for how long.
 
-= 3.9.13 =
-The challenge for a false bot claim can no longer end in a loop.
-
-* A browser that solves the challenge but keeps no cookies is let through on its next request instead of being asked again.
-* A solution that does not hold is not asked for a second time, and a browser that was shown the page a moment ago and did not answer it (no JavaScript, for instance) is let through on the next page view.
-* Nothing else changes: a request that cannot be answered with a page still goes through, and no address is blocked.
-
 == Upgrade Notice ==
+
+= 3.11.2 =
+Asks once for an address for the attack alert where none is set.
 
 = 3.11.1 =
 A badge shows in the plugin's pages while an attack is going on.

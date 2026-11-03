@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.11.2 =
+One question about the attack alert, asked once.
+
+* A site that has no alert address and had said no to the first question is now asked once whether the attack alert may email it. The first question names the attack alert too. Yes sets the address and keeps the findings that are sent at critical only; No is remembered and not asked again. Nothing is asked where an address or another channel is set up, or where the attack alert is switched off.
+
 = 3.11.1 =
 A badge in the header of every page while an attack is going on.
 
