@@ -13,6 +13,7 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
 use Forge12\Security\Core\BotVerification;
+use Forge12\Security\Core\Challenge_Flow;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\ServiceAllowlist;
 use Forge12\Security\Core\TrustedIPs;
@@ -173,27 +174,27 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                         sprintf(__('Honeypot URL triggered: %s', 'forge12-security'), $logged_uri), 'high',
                         ['url' => $honeypot, 'request_uri' => $logged_uri, LogText::KEY => LogText::of('Honeypot URL triggered: %s', [$logged_uri])]);
 
-                    /** @var ControllerFirewall $firewall_controller */
-                    $firewall_controller = $app->get_controller(ControllerFirewall::class);
-                    if ($firewall_controller) {
-                        $ip_block = $firewall_controller->get_extension('ip_block');
-                        if ($ip_block) {
-                            $gdpr = $app->get_controller(ControllerGDPR::class);
-                            $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
-                            if ($anonymizer) {
-                                $ip_block->block_ip(
-                                    $anonymizer->get_client_ip(),
-                                    /* translators: %s: the honeypot URL that was requested */
-                                    sprintf(__('Honeypot URL: %s', 'forge12-security'), $honeypot),
-                                    'waf',
-                                    86400 // 24 hours
-                                );
-                            }
-                        }
+                    // A decoy URL is visited by scanners, but a link can lead a person
+                    // there too. The address is not blocked: a visitor looking at a page
+                    // is asked to prove the check, anything else is refused once.
+                    $gdpr       = $app->get_controller(ControllerGDPR::class);
+                    $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
+                    $flow       = null !== $anonymizer
+                        ? Challenge_Flow::run($anonymizer->get_client_ip(), RequestInput::user_agent(), [
+                            'terminate' => function (): void {
+                                $this->terminate();
+                            },
+                        ])
+                        : null;
+
+                    if (null !== $flow && Challenge_Flow::NOT_APPLICABLE !== $flow['state']) {
+                        // Challenged, or let through by an exception or a pass: either way this is not a refusal.
+                        return;
                     }
 
                     status_header(403);
-                    exit;
+                    $this->terminate();
+                    return;
                 }
             }
         }
@@ -1352,5 +1353,16 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                 return implode(' ', array_filter($parts, 'strlen'));
         }
         // phpcs:enable WordPress.Security.NonceVerification.Missing
+    }
+
+    /**
+     * End the request. Replaced in tests.
+     *
+     * @return void
+     * @since  3.10.0
+     */
+    protected function terminate(): void
+    {
+        exit;
     }
 }

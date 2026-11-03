@@ -6,6 +6,42 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.10.0 =
+A visitor is asked to prove a short check instead of being shut out.
+
+* A false bot claim, the request limit, a decoy URL and the sign-in lockout no longer put an address on the block list. A visitor looking at a page gets a short check; any other request (a file, an AJAX call, a form post) is refused once and judged afresh the next time. A visitor who holds a pass is not limited until the count passes one and a half times the limit.
+* The check solves itself in the browser. Where it cannot, the visitor can solve a sum or answer a question (German and English; other languages get English). It works without JavaScript, sets no cookie and contacts no other website.
+* After several wrong answers a page lets the visitor ask the operator for access. Under Firewall, Challenge, you see these requests, let a visitor through for a limited time and add exceptions for an address range or a path. Every exception has a reason and an end date. An address range is at least a /24 (IPv4) or a /48 (IPv6).
+* Sign-in: a locked-out address is asked for the check instead of being turned away for 15 minutes. Solving it ends the lockout and is used up with it, so each new series of failed attempts needs a new one.
+* The duration settings for request-limit blocks no longer have an effect, because nothing is blocked there any more.
+* A visitor who answers wrongly over and over is held back for a while: after 20 wrong answers within a day (per visitor, never per account) the page for asking the operator replaces new tasks for 15 minutes. Both numbers are set under Firewall, Challenge; 0 switches the timeout off.
+* A task that ran out of time before it was sent now says so and is not counted as a wrong answer.
+* The address lists that crawler operators publish about themselves are now fetched once a week by default, so bot verification does not go quiet when the shipped list ages out. It can be switched off under Firewall, Bot verification, and the privacy page lists it. The shipped lists are refreshed.
+* The privacy page lists what the check keeps on the server and for how long.
+
+= 3.9.13 =
+The challenge for a false bot claim can no longer end in a loop.
+
+* A browser that solves the challenge but keeps no cookies is let through on its next request instead of being asked again.
+* A solution that does not hold is not asked for a second time, and a browser that was shown the page a moment ago and did not answer it (no JavaScript, for instance) is let through on the next page view.
+* Nothing else changes: a request that cannot be answered with a page still goes through, and no address is blocked.
+
+= 3.9.12 =
+A visitor whose bot claim turns out to be false no longer gets the address blocked.
+
+* A request whose User-Agent named a known crawler (Googlebot, Applebot and others) but came from an address that crawler does not use put that address on the block list for 24 hours. Behind a translation proxy, or any service that passes on the visitor's User-Agent from its own address, that shut out every visitor who came through it. Such a request now gets a short challenge page instead. A person passes it, a script is slowed down, and nothing is stored against the address.
+* The challenge is shown for page views only. A form post, an AJAX call or a request for a file goes through and is recorded.
+* The setting is now called "Challenge claims that were proven false". Its key and its default are unchanged. Blocks of this kind that already exist stay on the list until they run out, and can be removed on the IP blocks page.
+
+= 3.9.11 =
+You can now say "that is a false alarm" about a finding in a file, separately from ignoring it.
+
+* A new action on a finding in a file, "False alarm", ignores the file and records that the rule that flagged it was wrong here. Plain "Ignore" stays as it was and says nothing about the rule. Files ignored before this version count as ignored only.
+* For each finding in a file the scanner now also works out the SHA-256 checksum, but only when an add-on asks for it, never while a page is shown and not for files above 5 MB. The MD5 checksum is unchanged. Nothing is sent by this plugin.
+* The scanner keeps the severity and the signature set next to the rule that matched.
+* Behind a proxy that was never entered in the settings, the address the plugin sees is the proxy's. The visitor fingerprint for the SilentShield list is no longer made from it, so the list cannot turn everybody behind that proxy into one visitor. Cloudflare and proxies you entered are unaffected.
+* A script with a name that only malware uses (a hidden .ht*.appconfig.php file anywhere, it-api.php or wp-itapi.php in the installation root, wp-admin or wp-includes) is now reported as malware at critical severity and put on the block list, instead of as an unpublished file.
+
 = 3.9.10 =
 Fewer reports about files that are not a danger: access rules, PHP limits, library code and plugin updates are told apart from attacks.
 

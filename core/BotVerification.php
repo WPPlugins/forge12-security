@@ -71,7 +71,7 @@ class BotVerification
     /**
      * Option holding refreshed range lists, keyed by feed id.
      *
-     * Only written when an operator turns the daily refresh on or presses the
+     * Only written when an operator leaves the weekly refresh on or presses the
      * update button; without it the bundled file is the whole truth.
      *
      * @since 3.3.46
@@ -369,7 +369,7 @@ class BotVerification
         }
 
         // Absence is only proof while the list is current. Vendors add ranges
-        // between our releases, and a site with the daily refresh switched off
+        // between our releases, and a site with the weekly refresh switched off
         // must not start rejecting a crawler because its copy aged out.
         if (self::feed_is_stale($feed)) {
             return ['verdict' => self::UNVERIFIABLE, 'reason' => 'range_list_stale'];

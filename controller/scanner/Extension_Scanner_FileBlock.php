@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
+use Forge12\Security\Core\KnownBadFiles;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\ScanExclusions;
@@ -512,6 +513,11 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                 continue;
             }
 
+            // Never take back a name only malware uses, whatever the place says.
+            if ('' !== KnownBadFiles::rule_for($relative)) {
+                continue;
+            }
+
             $absolute = wp_normalize_path(PathMap::to_absolute($relative));
 
             if (!is_file($absolute) || !Extension_Scanner_FileIntegrity::is_expected_in_data_dir($absolute, $exclusions)) {
@@ -546,6 +552,11 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
 
         if (!in_array(strtolower((string) pathinfo($relative, PATHINFO_EXTENSION)), self::EXECUTABLE_EXTENSIONS, true)) {
             return false;
+        }
+
+        // A name only malware uses is listed wherever it sits.
+        if ('' !== KnownBadFiles::rule_for($relative)) {
+            return true;
         }
 
         if ('data_dir_exec' === $kind) {
@@ -650,6 +661,8 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                 continue;
             }
 
+            $bad_name = 'unpublished' === $kind ? KnownBadFiles::rule_for($relative) : '';
+
             if (!$existing) {
                 $model->upsert_by_path($relative, [
                     'expected_hash'    => '',
@@ -657,12 +670,35 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                     'status'           => 'added',
                     'file_size'        => (int) filesize($absolute),
                     'last_scanned'     => current_time('mysql', true),
-                    'matched_rule'     => 'data_dir_exec' === $kind
-                        ? __('Executable code in a directory that should only hold data', 'forge12-security')
-                        : __('Executable file not part of WordPress core', 'forge12-security'),
-                    'matched_category' => 'data_dir_exec' === $kind ? 'Location' : 'Integrity',
+                    'matched_rule'     => '' !== $bad_name
+                        ? $bad_name
+                        : ('data_dir_exec' === $kind
+                            ? __('Executable code in a directory that should only hold data', 'forge12-security')
+                            : __('Executable file not part of WordPress core', 'forge12-security')),
+                    'matched_category' => '' !== $bad_name ? 'Malware' : ('data_dir_exec' === $kind ? 'Location' : 'Integrity'),
                     'matched_kind'     => $kind,
                 ]);
+            }
+
+            if ('' !== $bad_name) {
+                do_action(
+                    'forge12_security/log',
+                    'malware_detected',
+                    /* translators: 1: malware signature name, 2: file path */
+                    sprintf(__('Malware signature "%1$s" detected in: %2$s', 'forge12-security'), $bad_name, $relative),
+                    'critical',
+                    [
+                        'file'     => $relative,
+                        'rule'     => $bad_name,
+                        'category' => 'Malware',
+                        'severity' => 'critical',
+                        'source'   => 'root_watch',
+                    ]
+                );
+
+                $this->block($relative, __('matched a malware rule and is not part of this installation', 'forge12-security'), 'watch');
+
+                continue;
             }
 
             do_action(

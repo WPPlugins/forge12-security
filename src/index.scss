@@ -271,12 +271,35 @@
         display: flex;
         align-items: center;
         gap: 10px;
-        font-size: 15px;
-        font-weight: 600;
         color: var(--f12-fg);
 
-        svg {
-            color: var(--f12-sidebar-primary);
+        &-tile {
+            display: grid;
+            place-items: center;
+            flex-shrink: 0;
+            width: 32px;
+            height: 32px;
+            border-radius: 8px;
+            background: var(--f12-primary-strong);
+            color: var(--f12-primary-fg);
+        }
+
+        &-text {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            line-height: 1.25;
+
+            strong {
+                font-size: 14px;
+                font-weight: 600;
+            }
+
+            small {
+                font-size: 10px;
+                color: var(--f12-muted-fg);
+                white-space: nowrap;
+            }
         }
     }
 
@@ -305,9 +328,16 @@
         }
 
         &--active {
-            background: var(--f12-sidebar-accent);
-            color: var(--f12-sidebar-primary);
-            font-weight: 500;
+            background: hsl(142 66% 40% / 0.12);
+            color: var(--f12-primary-text);
+            font-weight: 600;
+        }
+
+        // A sub-entry: indented under its parent, a little smaller.
+        &--child {
+            margin-left: 20px;
+            padding: 6px 12px;
+            font-size: 13px;
         }
     }
 
@@ -4233,60 +4263,253 @@
 //
 // One store per block rather than a table row: the fields and the deletion rule
 // are sentences, and sentences in table cells wrap into something nobody reads.
-.f12-privacy-store {
-    padding: 14px 0;
-    border-bottom: 1px solid var(--f12-border);
+// Data protection page: cards with an icon tile, a heading with its sentence above each group.
+.f12-pv {
+    &-note {
+        display: flex;
+        gap: 10px;
+        margin-bottom: var(--f12-spacing-md);
+        padding: 12px 14px;
+        border-radius: 8px;
+        background: hsl(142 66% 40% / 0.1);
 
-    &:last-child {
-        border-bottom: 0;
-        padding-bottom: 0;
+        svg {
+            flex-shrink: 0;
+            margin-top: 2px;
+            color: var(--f12-primary-text);
+        }
+
+        p {
+            margin: 0;
+            max-width: 90ch;
+        }
     }
 
-    &__head {
+    &-card {
+        background: var(--f12-card-bg);
+        border: 1px solid var(--f12-card-border);
+        border-radius: 10px;
+        padding: 18px;
+
+        &--flush {
+            padding: 0;
+        }
+    }
+
+    &-tile {
+        display: grid;
+        place-items: center;
+        flex-shrink: 0;
+        width: 36px;
+        height: 36px;
+        border-radius: 9px;
+        background: hsl(142 66% 40% / 0.12);
+        color: var(--f12-primary-text);
+    }
+
+    &-section {
+        margin: 28px 0 12px;
+
+        h3 {
+            margin: 0;
+            font-size: 15px;
+        }
+
+        p {
+            margin: 2px 0 0;
+            max-width: 72ch;
+            color: var(--f12-muted-fg);
+        }
+    }
+
+    &-table {
+        overflow-x: auto;
+        padding: 4px 6px;
+    }
+
+    &-off {
+        margin-top: var(--f12-spacing-md);
+
+        summary {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 14px 18px;
+            cursor: pointer;
+            list-style: none;
+
+            &::-webkit-details-marker {
+                display: none;
+            }
+        }
+
+        &__chev {
+            margin-left: auto;
+            transition: transform 140ms ease;
+        }
+
+        &[open] &__chev {
+            transform: rotate(180deg);
+        }
+
+        &__body {
+            display: grid;
+            gap: 8px;
+            padding: 0 18px 16px;
+        }
+
+        &__row {
+            display: flex;
+            align-items: baseline;
+            gap: 10px;
+            padding-top: 8px;
+            border-top: 1px solid var(--f12-border);
+
+            strong {
+                white-space: nowrap;
+            }
+        }
+    }
+
+    &-rights {
+        display: grid;
+        gap: 10px;
+
+        p {
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+            margin: 0;
+
+            svg {
+                flex-shrink: 0;
+                margin-top: 3px;
+                color: var(--f12-success-text);
+            }
+        }
+    }
+
+    &-draftbar {
         display: flex;
+        flex-wrap: wrap;
         align-items: center;
         gap: 8px;
-        margin-bottom: 4px;
+        margin-bottom: 12px;
+    }
+
+    &-seg {
+        display: inline-flex;
+        overflow: hidden;
+        border: 1px solid var(--f12-border);
+        border-radius: 8px;
+
+        button {
+            padding: 6px 14px;
+            border: 0;
+            background: none;
+            color: inherit;
+            font-size: 13px;
+            font-weight: 500;
+            cursor: pointer;
+
+            &[aria-pressed='true'] {
+                background: var(--f12-primary-strong);
+                color: var(--f12-primary-fg);
+            }
+        }
+    }
+}
+
+.f12-privacy-store {
+    &__head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+
+        strong {
+            font-size: 14px;
+        }
+    }
+
+    &__flag {
+        margin-left: auto;
     }
 
     &__purpose {
-        margin: 0 0 8px;
+        margin: 8px 0 10px;
         font-size: 13px;
     }
 
     &__fields {
-        margin: 0 0 8px;
-        padding-left: 18px;
+        display: grid;
+        gap: 5px;
+        margin: 0 0 12px;
+        padding: 0;
+        list-style: none;
         font-size: 13px;
 
         li {
-            margin-bottom: 3px;
+            display: flex;
+            gap: 9px;
+            margin: 0;
+
+            &::before {
+                content: '';
+                flex-shrink: 0;
+                width: 5px;
+                height: 5px;
+                margin-top: 8px;
+                border-radius: 50%;
+                background: var(--f12-primary);
+            }
         }
     }
 
     &__retention {
-        margin: 0 0 6px;
+        display: flex;
+        gap: 8px;
+        padding: 9px 11px;
+        border-radius: 8px;
+        background: var(--f12-muted);
         font-size: 13px;
+
+        svg {
+            flex-shrink: 0;
+            margin-top: 2px;
+            color: var(--f12-muted-fg);
+        }
+
+        small {
+            display: block;
+            font-size: 12px;
+            color: var(--f12-muted-fg);
+        }
     }
 
     &__table {
-        font-size: 11px;
-        opacity: 0.65;
+        display: inline-block;
+        margin-top: 10px;
+        padding: 2px 7px;
+        border-radius: 5px;
+        background: var(--f12-muted);
+        font-size: 11.5px;
+        color: var(--f12-muted-fg);
         word-break: break-all;
     }
 }
-
 // The draft is meant to be selected and copied, so it gets a real monospace
 // block rather than a styled paragraph.
 .f12-privacy-draft {
     width: 100%;
+    box-sizing: border-box;
     font-family: Consolas, Monaco, monospace;
     font-size: 12px;
     line-height: 1.6;
     padding: 12px;
     border: 1px solid var(--f12-border);
     border-radius: 4px;
-    background: var(--f12-bg-subtle, transparent);
+    background: var(--f12-muted);
     color: inherit;
     resize: vertical;
 }
@@ -5142,4 +5365,232 @@
 @container ss (max-width: 560px) {
     .f12-ss-kpis,
     .f12-ss-grid--3 { grid-template-columns: minmax(0, 1fr); }
+}
+
+// =============================================================================
+// Strip above every page, group of links that leave WordPress, tiles of the new steps
+// =============================================================================
+.f12-pagebar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 36px;
+    margin-bottom: var(--f12-spacing-md);
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--f12-border);
+
+    &__crumbs {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        min-width: 0;
+        font-size: 13px;
+        color: var(--f12-muted-fg);
+
+        strong {
+            font-weight: 500;
+            color: var(--f12-fg);
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
+        }
+    }
+
+    &__link {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        text-decoration: none;
+    }
+}
+
+.f12-sidebar__group {
+    border-top: 1px solid var(--f12-sidebar-border);
+    padding-bottom: 8px;
+}
+
+.f12-sidebar__group-label {
+    padding: 12px 20px 2px;
+    font-size: 11px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    color: var(--f12-muted-fg);
+}
+
+.f12-sidebar__menu--resources {
+    flex: none;
+}
+
+// Says "this leaves WordPress" before the click.
+.f12-sidebar__external {
+    flex-shrink: 0;
+    opacity: 0.5;
+}
+
+.f12-privacy-stats {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px;
+}
+
+.f12-privacy-stat {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+
+    strong {
+        display: block;
+        font-size: 22px;
+        line-height: 1.1;
+        font-variant-numeric: tabular-nums;
+    }
+
+    span {
+        font-size: 12px;
+        color: var(--f12-muted-fg);
+    }
+
+    .f12-pv-tile {
+        width: 36px;
+    }
+}
+
+// One card per row: the stores and the disclosures are read top to bottom, each with its own list.
+.f12-privacy-grid {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 12px;
+}
+
+// The calls that carry no personal data: who on the left, what on the right, one line each.
+.f12-pv-calls {
+    &__row {
+        display: grid;
+        grid-template-columns: minmax(180px, 280px) 1fr;
+        gap: 6px 24px;
+        align-items: baseline;
+        padding: 12px 16px;
+
+        & + & {
+            border-top: 1px solid var(--f12-card-border);
+        }
+    }
+
+    &__who {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        min-width: 0;
+
+        .f12-privacy-store__table {
+            align-self: flex-start;
+            margin-top: 0;
+        }
+    }
+
+    &__what {
+        font-size: 13px;
+    }
+
+    @media (max-width: 782px) {
+        &__row {
+            grid-template-columns: 1fr;
+        }
+    }
+}
+
+.f12-ss-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+    gap: 12px;
+    margin-bottom: var(--f12-spacing-md);
+}
+
+.f12-ss-tile {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+
+    &--net {
+        border-color: var(--f12-primary-strong);
+        box-shadow: 0 0 0 3px hsl(142 66% 40% / 0.12);
+    }
+
+    &__text {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+        min-width: 0;
+
+        strong {
+            font-size: 14px;
+        }
+
+        span {
+            font-size: 12px;
+            color: var(--f12-muted-fg);
+        }
+    }
+
+    .f12-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        text-decoration: none;
+    }
+}
+
+// The head of the data protection page: title with its sentence, and the table as the artifact draws it.
+.f12-pv {
+    .f12-page-header {
+        align-items: flex-start;
+        gap: 16px;
+        margin-bottom: 18px;
+
+        h2 {
+            font-size: 24px;
+            letter-spacing: -0.01em;
+        }
+    }
+
+    &-lead {
+        margin: 4px 0 0;
+        max-width: 68ch;
+        color: var(--f12-muted-fg);
+    }
+
+    &-off__count {
+        display: block;
+        font-size: 12px;
+        font-weight: 400;
+        color: var(--f12-muted-fg);
+    }
+
+    &-table .f12-table {
+        width: 100%;
+
+        th {
+            padding: 8px 12px;
+            border-bottom: 1px solid var(--f12-border);
+            font-size: 12px;
+            font-weight: 600;
+            letter-spacing: 0;
+            text-transform: none;
+            color: var(--f12-muted-fg);
+            white-space: nowrap;
+        }
+
+        td {
+            padding: 12px;
+            vertical-align: top;
+        }
+
+        tr:last-child td {
+            border-bottom: 0;
+        }
+    }
 }

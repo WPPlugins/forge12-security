@@ -14,6 +14,7 @@ import BotVerification from '../components/BotVerification';
 import Egress from '../components/Egress';
 import Shield from '../components/Shield';
 import FileBlocks from '../components/FileBlocks';
+import ChallengeRequests from '../components/ChallengeRequests';
 import { ProBadge, ProUpsell } from '../components/ProBadge';
 import { formatStoredDate } from '../utils/datetime';
 
@@ -90,7 +91,7 @@ const Firewall = () => {
         const known = [
             'dashboard', 'ip-blocking', 'trusted-ips', 'bot-verification', 'waf-rules',
             'brute-force', 'rate-limiting', 'ip-ranges', 'learning', 'geoip',
-            'outbound', 'shield',
+            'outbound', 'shield', 'challenge',
         ];
 
         return known.includes(requested) ? requested : 'dashboard';
@@ -743,6 +744,7 @@ const Firewall = () => {
                     { key: 'ip-blocking', label: __('IP Blocking', 'forge12-security') },
                     { key: 'trusted-ips', label: __('Trusted IPs', 'forge12-security') },
                     { key: 'bot-verification', label: __('Bots', 'forge12-security') },
+                    { key: 'challenge', label: __('Challenge', 'forge12-security') },
                     { key: 'outbound', label: __('Outgoing', 'forge12-security') },
                     { key: 'shield', label: __('Shield', 'forge12-security') },
                     { key: 'waf-rules', label: __('WAF Rules', 'forge12-security') },
@@ -1020,6 +1022,7 @@ const Firewall = () => {
                 drives are the firewall's own, and it checks Googlebot and
                 Bingbot exactly as it checks ClaudeBot. */}
             {activeTab === 'bot-verification' && <BotVerification />}
+            {activeTab === 'challenge' && <ChallengeRequests />}
 
             {/* ===== Outgoing traffic and the shield =====
                 Both are decisions about traffic rather than about files, so
@@ -1512,11 +1515,6 @@ const Firewall = () => {
                             <label>{__('Login Requests Limit', 'forge12-security')}</label>
                             <input type="number" min="1" max="1000" value={settings.rate_limit_login_requests ?? 5} onChange={(e) => saveSettings({ ...settings, rate_limit_login_requests: toNumber(e.target.value) })} />
                             <small>{__('Requests to the login form per window.', 'forge12-security')}</small>
-                        </div>
-                        <div className="f12-form-group">
-                            <label>{__('Block Duration (seconds)', 'forge12-security')}</label>
-                            <input type="number" min="60" max="604800" value={settings.rate_limit_block_duration ?? 600} onChange={(e) => saveSettings({ ...settings, rate_limit_block_duration: toNumber(e.target.value) })} />
-                            <small>{__('How long an address stays blocked once a limit is exceeded.', 'forge12-security')}</small>
                         </div>
                     </div>
                     <div className="f12-form-group" style={{ marginTop: 16 }}>

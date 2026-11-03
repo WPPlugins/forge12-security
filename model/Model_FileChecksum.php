@@ -56,6 +56,23 @@ class Model_FileChecksum extends BaseModel
     protected string $claimed_by = '';
 
     /**
+     * How severe the rule that fired rates the finding, and which signature set it came from.
+     *
+     * @since 3.9.11
+     */
+    protected string $matched_severity = '';
+    protected int $matched_seq = 0;
+
+    /**
+     * What the operator said about an ignored file: '' (only hid it) or 'false_positive'.
+     *
+     * Files ignored before 3.9.11 have '' and so count as merely ignored.
+     *
+     * @since 3.9.11
+     */
+    protected string $operator_verdict = '';
+
+    /**
      * Statuses that describe a finding, and so have something that matched.
      *
      * Anything else — clean, modified, missing — either never had a rule or was
@@ -185,11 +202,15 @@ class Model_FileChecksum extends BaseModel
         $matched_kind = mb_substr($matched_kind, 0, 20);
         $claimed_by = mb_substr($claimed_by, 0, 255);
 
+        // Severity and the signature set that fired belong to the accusation like the rule does.
+        $matched_severity = $keeps_rule ? mb_substr(strtolower((string) ($data['matched_severity'] ?? '')), 0, 10) : '';
+        $matched_seq      = $keeps_rule ? max(0, (int) ($data['matched_seq'] ?? 0)) : 0;
+
         $this->Database->query(
             $this->Database->prepare(
-                "INSERT INTO $table (file_path, expected_hash, current_hash, status, file_size, original_path, last_scanned, created_at, matched_rule, matched_category, matched_kind, claimed_by)
-                VALUES (%s, %s, %s, %s, %d, %s, %s, %s, %s, %s, %s, %s)
-                ON DUPLICATE KEY UPDATE expected_hash = %s, current_hash = %s, status = %s, file_size = %d, original_path = %s, last_scanned = %s, matched_rule = %s, matched_category = %s, matched_kind = %s, claimed_by = %s",
+                "INSERT INTO $table (file_path, expected_hash, current_hash, status, file_size, original_path, last_scanned, created_at, matched_rule, matched_category, matched_kind, claimed_by, matched_severity, matched_seq)
+                VALUES (%s, %s, %s, %s, %d, %s, %s, %s, %s, %s, %s, %s, %s, %d)
+                ON DUPLICATE KEY UPDATE expected_hash = %s, current_hash = %s, status = %s, file_size = %d, original_path = %s, last_scanned = %s, matched_rule = %s, matched_category = %s, matched_kind = %s, claimed_by = %s, matched_severity = %s, matched_seq = %d, operator_verdict = IF(%s = 'ignored', operator_verdict, '')",
                 $path,
                 $expected_hash,
                 $current_hash,
@@ -202,6 +223,8 @@ class Model_FileChecksum extends BaseModel
                 $matched_category,
                 $matched_kind,
                 $claimed_by,
+                $matched_severity,
+                $matched_seq,
                 $expected_hash,
                 $current_hash,
                 $status,
@@ -211,9 +234,31 @@ class Model_FileChecksum extends BaseModel
                 $matched_rule,
                 $matched_category,
                 $matched_kind,
-                $claimed_by
+                $claimed_by,
+                $matched_severity,
+                $matched_seq,
+                $status
             )
         );
+    }
+
+    /**
+     * Record what the operator said about an ignored file.
+     *
+     * Empty means they only wanted it out of sight, which says nothing about
+     * the rule. 'false_positive' is the explicit "that is a false alarm".
+     * Any write that moves the row out of 'ignored' clears it again.
+     *
+     * @param int    $id      Row id.
+     * @param string $verdict '' or 'false_positive'.
+     * @return void
+     * @since  3.9.11
+     */
+    public function set_operator_verdict(int $id, string $verdict): void
+    {
+        $verdict = 'false_positive' === $verdict ? $verdict : '';
+
+        $this->Database->update($this->get_table_name(), ['operator_verdict' => $verdict], ['id' => $id], ['%s'], ['%d']);
     }
 
     /**
@@ -500,6 +545,9 @@ class Model_FileChecksum extends BaseModel
             matched_category varchar(100) DEFAULT '',
             matched_kind varchar(20) DEFAULT '',
             claimed_by varchar(255) DEFAULT '',
+            matched_severity varchar(10) DEFAULT '',
+            matched_seq int(10) unsigned DEFAULT 0,
+            operator_verdict varchar(20) DEFAULT '',
             last_scanned datetime DEFAULT NULL,
             created_at datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (id),

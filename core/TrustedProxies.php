@@ -210,6 +210,33 @@ final class TrustedProxies
     private static ?array $ignored = null;
 
     /**
+     * Whether this request came through a proxy that nobody entered: a forwarding header is there, but its
+     * sender is a public address that is neither Cloudflare nor on the operator's list.
+     *
+     * Then the address the plugin sees is the proxy's, not the visitor's. Everything keyed on it (a rate limit
+     * counts the proxy as one visitor) is merely coarse. A hash that is shared with other sites is worse than
+     * coarse: every visitor would carry the proxy's network segment, so a report would accuse all of them, and a
+     * list entry for that segment would challenge all of them. Such a request is therefore left out of the
+     * network, in both directions.
+     *
+     * @return bool
+     * @since  3.9.11
+     */
+    public static function forwarding_unresolved(): bool
+    {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- presence check only; the value is never read here.
+        $has_header = !empty($_SERVER['HTTP_X_FORWARDED_FOR']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']) || !empty($_SERVER['HTTP_X_REAL_IP']);
+
+        if (!$has_header) {
+            return false;
+        }
+
+        $remote = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+
+        return self::is_public($remote) && !self::contains($remote);
+    }
+
+    /**
      * Note that a forwarding header arrived from an address nobody vouched for.
      *
      * This is the whole early-warning half of the proxy work. Since 3.5.7 such

@@ -19,9 +19,10 @@ const sections = {};
  * @param {Function} component - React component to render
  * @param {Object} [options] - Additional options
  * @param {boolean} [options.pro=true] - Whether this is a Pro route
+ * @param {string} [options.parent] - Path of the entry this one hangs under; it is listed right below it, indented
  */
 export function registerRoute(path, label, icon, component, options = {}) {
-    routes.push({ path, label, icon, component, pro: options.pro !== false });
+    routes.push({ path, label, icon, component, pro: options.pro !== false, parent: options.parent || '' });
 }
 
 /**

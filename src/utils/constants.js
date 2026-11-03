@@ -22,6 +22,12 @@ export const ROUTES = {
     SILENTSHIELD: '/silentshield',
 };
 
+// Links that leave WordPress. They open in a new tab and nothing is loaded from them. The documentation
+// has no public address yet: an empty value leaves its entry out instead of pointing somewhere wrong.
+export const SUPPORT_URL = 'https://wordpress.org/support/plugin/forge12-security/';
+export const REVIEW_URL = 'https://wordpress.org/support/plugin/forge12-security/reviews/#new-post';
+export const DOCS_URL = window.f12Security?.docsUrl || '';
+
 export const SEVERITY_COLORS = {
     info: 'hsl(217, 91%, 60%)',
     warning: 'hsl(38, 92%, 50%)',

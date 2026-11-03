@@ -13,6 +13,7 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
 use Forge12\Security\Core\BotVerification;
+use Forge12\Security\Core\Challenge_Flow;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\ServiceAllowlist;
 use Forge12\Security\Core\TrustedIPs;
@@ -248,22 +249,12 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 );
             }
 
-            // Full block: IP exceeds throttle ceiling or throttle is disabled
-            $duration = (int)($settings['rate_limit_block_duration'] ?? 3600);
-
+            // Over the limit, and the throttle did not already answer: the address
+            // is not put on the block list. A visitor looking at a page is asked
+            // to prove the check, anybody else gets a refusal of this one request.
             /* translators: 1: endpoint type, 2: request count, 3: time window in seconds */
             $reason = sprintf(__('Rate limit exceeded on %1$s endpoint (%2$d requests in %3$ds)', 'forge12-security'), $endpoint_type, $count, $window);
 
-            /** @var ControllerFirewall $firewall */
-            $firewall = $app->get_controller(ControllerFirewall::class);
-            if ($firewall) {
-                $ip_block = $firewall->get_extension('ip_block');
-                if ($ip_block) {
-                    $ip_block->block_ip($client_ip, $reason, 'rate_limit', $duration);
-                }
-            }
-
-            // Log the event
             do_action('forge12_security/log', 'rate_limited', sprintf(
                 /* translators: 1: endpoint type, 2: request count, 3: threshold */
                 __('Rate limit exceeded: %1$s endpoint (%2$d/%3$d requests)', 'forge12-security'),
@@ -282,23 +273,9 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited'),
             ]);
 
-            // The block that was just written runs for $duration, so that is
-            // when coming back can work. It used to send $window — 60 seconds
-            // against an hour-long block, inviting the client back fifty-nine
-            // times for nothing.
-            if (!headers_sent()) {
-                header('Retry-After: ' . $duration);
-            }
-
-            BlockPage::render(
-                429,
-                __('Too many requests', 'forge12-security'),
-                __('Your access to this website has been restricted for a short time.', 'forge12-security'),
-                $reason
-            );
+            $this->answer_over_limit($client_ip, $count, $threshold, $window, $reason, 'login' === $endpoint_type);
         }
     }
-
     /**
      * Check the current request for excessive 404 errors and block abusive IPs.
      *
@@ -429,27 +406,11 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 return;
             }
 
-            $duration = (int)($settings['rate_limit_block_duration'] ?? 3600);
-
             $reason = $is_asset
                 /* translators: 1: request count, 2: time window in seconds */
                 ? sprintf(__('Excessive requests for missing files (%1$d in %2$ds)', 'forge12-security'), $count, $window)
                 /* translators: 1: request count, 2: time window in seconds */
                 : sprintf(__('Excessive 404 requests (%1$d in %2$ds)', 'forge12-security'), $count, $window);
-
-            /** @var ControllerFirewall $firewall */
-            $firewall = $app->get_controller(ControllerFirewall::class);
-            if ($firewall) {
-                $ip_block = $firewall->get_extension('ip_block');
-                if ($ip_block) {
-                    $ip_block->block_ip(
-                        $client_ip,
-                        $reason,
-                        $is_asset ? 'rate_limit_404_asset' : 'rate_limit_404',
-                        $duration
-                    );
-                }
-            }
 
             do_action('forge12_security/log', 'rate_limited_404', sprintf(
                 /* translators: 1: request count, 2: threshold */
@@ -467,16 +428,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited'),
             ]);
 
-            if (!headers_sent()) {
-                header('Retry-After: ' . $window);
-            }
-
-            BlockPage::render(
-                429,
-                __('Too many requests', 'forge12-security'),
-                __('Your access to this website has been restricted for a short time.', 'forge12-security'),
-                $reason
-            );
+            $this->answer_over_limit($client_ip, $count, $threshold, $window, $reason);
         }
     }
 
@@ -752,5 +704,76 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             default:
                 return (int)($settings['rate_limit_requests'] ?? 60);
         }
+    }
+
+    /**
+     * Answer a request that is over a limit, without blocking the address.
+     *
+     * A visitor looking at a page is asked to prove the check; whoever holds a
+     * pass is let through while the count stays within half again of the limit.
+     * Beyond that, and for anything that is not a page (a file, an AJAX call, a
+     * form post), only this one request is refused, with 429 and the time after
+     * which the budget is back. The next request is judged afresh, so the
+     * refusal ends on its own when the traffic does.
+     *
+     * @param string $client_ip The client address.
+     * @param int    $count     Requests in the window.
+     * @param int    $threshold The limit.
+     * @param int    $window    Window in seconds.
+     * @param string $reason    What is shown on the refusal page.
+     * @param bool   $login     Whether the limit is the one for the sign-in page.
+     * @return void
+     * @since  3.10.0
+     */
+    private function answer_over_limit(string $client_ip, int $count, int $threshold, int $window, string $reason, bool $login = false): void
+    {
+        $ceiling = (int) ($threshold * 1.5);
+
+        $flow = Challenge_Flow::run($client_ip, RequestInput::user_agent(), [
+            // The sign-in page is where the login limit counts, so it is where the check may be asked.
+            'login'     => $login,
+            'terminate' => function (): void {
+                $this->terminate();
+            },
+        ]);
+
+        if (Challenge_Flow::ENDED === $flow['state']) {
+            return;
+        }
+
+        if (Challenge_Flow::CONTINUE === $flow['state']) {
+            // An exception the operator made, or an address there is nothing to key on, is not limited.
+            if (in_array($flow['reason'], ['exempt_exception', 'no_identity'], true)) {
+                return;
+            }
+
+            // A pass is for a person; it does not lift the limit for a flood. The other reasons
+            // (REST, a payment path, cron) mean only that a page cannot be shown there: the limit stands.
+            if (in_array($flow['reason'], ['proof', 'released_without_verdict'], true) && $count <= $ceiling) {
+                return;
+            }
+        }
+
+        if (!headers_sent()) {
+            header('Retry-After: ' . $window);
+        }
+
+        BlockPage::render(
+            429,
+            __('Too many requests', 'forge12-security'),
+            __('Requests are arriving from your address faster than this site accepts them. Please wait a moment and try again — your access has not been blocked.', 'forge12-security'),
+            $reason
+        );
+    }
+
+    /**
+     * End the request. Replaced in tests.
+     *
+     * @return void
+     * @since  3.10.0
+     */
+    protected function terminate(): void
+    {
+        exit;
     }
 }

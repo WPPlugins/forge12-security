@@ -2,6 +2,7 @@ import { HashRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useState } from '@wordpress/element';
 import { __ } from '@wordpress/i18n';
 import Sidebar from './components/Sidebar';
+import PageHeader from './components/PageHeader';
 import Toast from './components/Toast';
 import OnboardingWizard from './components/OnboardingWizard';
 import api from './utils/api';
@@ -79,6 +80,7 @@ const App = () => {
             <div className="f12-app">
                 <Sidebar isLicensed={isLicensed} />
                 <main className="f12-main">
+                    <PageHeader />
                     <Routes>
                         <Route path={ROUTES.DASHBOARD} element={<Dashboard />} />
                         <Route path={ROUTES.FIREWALL} element={<Firewall />} />

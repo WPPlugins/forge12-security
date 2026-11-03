@@ -156,6 +156,18 @@ class Extension_REST_Scanner extends BaseControllerComponent
             ],
         ]);
 
+        // "Ignore" hides a finding and says nothing about the rule; this one says the rule is wrong here.
+        register_rest_route($ns, '/scanner/file-integrity/false-positive/(?P<id>\d+)', [
+            [
+                'methods'             => 'POST',
+                'callback'            => [$this, 'mark_file_false_positive'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                ],
+            ],
+        ]);
+
         register_rest_route($ns, '/scanner/file-integrity/ignore/(?P<id>\d+)', [
             [
                 'methods'             => 'POST',
@@ -526,6 +538,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
                 'matched_kind'  => $kind,
                 'matched_label' => '' !== $category ? Extension_Scanner_FindingGuide::label($category) : '',
                 'claimed_by'    => (string) $item->get_property_value('claimed_by'),
+                'operator_verdict' => (string) $item->get_property_value('operator_verdict'),
                 'action_taken'  => $remediation['state'],
                 'action_note'   => $remediation['note'],
                 'what_it_means' => $explanation['what'] ?? '',
@@ -1392,6 +1405,31 @@ class Extension_REST_Scanner extends BaseControllerComponent
      */
     public function ignore_file(\WP_REST_Request $request): \WP_REST_Response
     {
+        return $this->allowlist_file($request, '');
+    }
+
+    /**
+     * Allow a file and say that the rule which flagged it was wrong.
+     *
+     * Same effect on the file as ignoring it; the difference is the statement
+     * about the rule, which only this action makes.
+     *
+     * @param \WP_REST_Request $request The REST request containing the file ID.
+     * @return \WP_REST_Response Success or error message.
+     * @since  3.9.11
+     */
+    public function mark_file_false_positive(\WP_REST_Request $request): \WP_REST_Response
+    {
+        return $this->allowlist_file($request, 'false_positive');
+    }
+
+    /**
+     * @param \WP_REST_Request $request The REST request containing the file ID.
+     * @param string           $verdict '' for a plain ignore, 'false_positive' for the explicit statement.
+     * @return \WP_REST_Response Success or error message.
+     */
+    private function allowlist_file(\WP_REST_Request $request, string $verdict): \WP_REST_Response
+    {
         $app = Forge12_Security::getInstance();
         $model = new Model_FileChecksum($app);
 
@@ -1416,6 +1454,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         $entry->set_property_value('status', 'ignored');
         $entry->save();
+        $model->set_operator_verdict($id, $verdict);
 
         do_action(
             'forge12_security/log',

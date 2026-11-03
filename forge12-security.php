@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.9.10
+ * Version:           3.10.0
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.9.10');
+define('F12_SECURITY_VERSION', '3.10.0');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -48,6 +48,7 @@ add_action('init', [\Forge12\Security\Core\FileVault::class, 'schedule_migration
 add_action('f12sec_vault_migrate', [\Forge12\Security\Core\FileVault::class, 'migrate_legacy']);
 require_once F12_SECURITY_DIR . 'core/FilesystemHelper.php';
 require_once F12_SECURITY_DIR . 'core/PathMap.php';
+require_once F12_SECURITY_DIR . 'core/KnownBadFiles.php';
 require_once F12_SECURITY_DIR . 'core/PrependCleanup.php';
 require_once F12_SECURITY_DIR . 'core/ProPresence.php';
 require_once F12_SECURITY_DIR . 'core/RequestInput.php';
@@ -72,10 +73,23 @@ require_once F12_SECURITY_DIR . 'core/SilentShield_Status.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Links.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Debug.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Exchange.php';
+require_once F12_SECURITY_DIR . 'core/ScannerFeedback.php';
+// Answers the filter an add-on can use to collect findings without paths; nothing calls it otherwise.
+\Forge12\Security\Core\ScannerFeedback::register();
 require_once F12_SECURITY_DIR . 'core/SilentShield_Diagnosis.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Feed.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Gate.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Challenge.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Identity.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Pass.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Attempts.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Exceptions.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Gate.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Requests.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Help.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Tasks.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Page.php';
+require_once F12_SECURITY_DIR . 'core/Challenge_Flow.php';
 require_once F12_SECURITY_DIR . 'core/Component.php';
 
 // Manager
@@ -949,6 +963,9 @@ class Forge12_Security extends BaseApp
             'rate_limit_requests'           => 60,
             'rate_limit_window'             => 60,
             'rate_limit_block_duration'     => 600,
+            // Challenge timeout: wrong answers over a day, then minutes of waiting. 0 failures = no timeout.
+            'challenge_lockout_failures'    => 20,
+            'challenge_lockout_minutes'     => 15,
             'rate_limit_crawler_requests'   => 120,
             'rate_limit_login_requests'     => 15,
 
@@ -1194,11 +1211,11 @@ class Forge12_Security extends BaseApp
             // Bot Detection
             'firewall_bot_detection'       => false,
             'firewall_bot_block_fake_bots' => true,
-            // Off by default because it is the only part of bot verification
-            // that talks to anybody: the vendors' own address lists ship with
-            // the plugin and are enough on their own. Turning it on trades one
-            // daily outbound request per vendor for a list that never ages out.
-            'firewall_bot_ranges_autoupdate' => false,
+            // On by default, weekly. A shipped list stops counting as proof of
+            // absence after 45 days; without a refresh, bot verification
+            // would quietly go silent on every site that missed an update.
+            // Server side only, one request per vendor list and week.
+            'firewall_bot_ranges_autoupdate' => true,
 
             // Live Traffic
             'live_traffic_enabled'      => false,

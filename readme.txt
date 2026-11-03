@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.9.10
+Stable tag: 3.10.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -129,11 +129,11 @@ It is how long somebody may go on working before the requirement takes effect: 0
 
 = How does 404 rate limiting work? =
 
-404 rate limiting monitors how many "Page Not Found" errors a single IP generates within a time window. Vulnerability scanners typically probe hundreds of known paths rapidly, generating many 404s. When the threshold is exceeded, the IP is automatically blocked.
+404 rate limiting monitors how many "Page Not Found" errors a single IP generates within a time window. Vulnerability scanners typically probe hundreds of known paths rapidly, generating many 404s. When the threshold is exceeded, a visitor looking at a page is asked to prove a short check and any other request is refused once. The address is not blocked.
 
 = How does bot detection work? =
 
-Bot detection identifies fake search engine crawlers. When a visitor claims to be Googlebot (via User-Agent), the plugin performs a reverse DNS lookup to verify that the IP actually belongs to Google. If the reverse DNS check fails, the bot is flagged as fake and optionally blocked. Results are cached for 24 hours.
+Bot detection identifies fake search engine crawlers. When a visitor claims to be Googlebot (via User-Agent), the plugin performs a reverse DNS lookup to verify that the IP actually belongs to Google. If the reverse DNS check fails, the bot is flagged as fake and optionally asked to prove a short check. Results are cached for 24 hours.
 
 = What is WAF Learning Mode? =
 
@@ -231,14 +231,14 @@ Forge12 Interactive GmbH from Germany.
 Terms: https://www.forge12.com/agb/
 Privacy policy: https://www.forge12.com/datenschutz/
 
-**Crawler operators' published address lists** — off by default
+**Crawler operators' published address lists** — on by default, can be switched off
 
-Switched on, the list each crawler operator publishes of its own addresses is
-fetched once a day, so that a real crawler can be told from an impostor. The
+The list each crawler operator publishes of its own addresses is
+fetched once a week, so that a real crawler can be told from an impostor. The
 lists come from the operators themselves: Google, Microsoft Bing, OpenAI,
 Anthropic, Perplexity, DuckDuckGo, Apple, Cloudflare, UptimeRobot and Jetpack.
 The request carries the plugin's user agent, which names your site; nothing
-else is sent. While it is off, the lists shipped with the plugin are used and
+else is sent. While it is switched off, the lists shipped with the plugin are used and
 nothing is fetched. Each operator's own terms and privacy policy apply.
 
 == Screenshots ==
@@ -259,35 +259,55 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
-= 3.9.10 =
-Fewer reports about files that are not a danger: access rules, PHP limits, library code and plugin updates are told apart from attacks.
+= 3.10.0 =
+A visitor is asked to prove a short check instead of being shut out.
 
-* A .htaccess in wp-admin, wp-includes or the installation root was reported as an executable file that WordPress never published, at critical severity, by its name alone. That is right for a planted one, and wrong for the access rules a hardening plugin writes on purpose. A file now counts as access control only when every line is an access directive (require, order, deny, allow, satisfy, authentication, error documents, options that switch features off). Anything else, such as a handler, a type, a PHP value, a prepend, a rewrite, a redirect or a header, keeps the critical verdict. The file is still listed.
-* The same goes for a php.ini or .user.ini that only sets limits, error handling and OPcache. One that can load code (a prepend or append file, an extension, a module given by path, switched-off function limits) stays critical.
-* Six malware signatures asked only for a word "somewhere near" another one and reported well-known libraries: Symfony Process, the PEAR copy in UpdraftPlus and Matomo, Matomo's system summary. They now ask for what they are named after: a shell started by proc_open, a sort callback that is assert or system, dl() with a module or request data, a decoded string run by a bitwise xor, an admin_init callback that creates an administrator, a variable called with request data. The attacks stay detected.
-* Imunify's rule store (wp-content/imunify-security) is not read as code, like Wordfence's.
-* A plugin that a remote tool updates changed all its files in the eyes of the check against the recorded state, and it was reported again at every scan. When the version of a plugin has changed since the scan before, its changed files are now recorded again and the update is written to the log. A file that changes while the version stays the same is still reported.
-* The Changelog section of readme.txt was longer than the 5000 characters the plugin directory shows. Older entries are in changelog.txt.
+* A false bot claim, the request limit, a decoy URL and the sign-in lockout no longer put an address on the block list. A visitor looking at a page gets a short check; any other request (a file, an AJAX call, a form post) is refused once and judged afresh the next time. A visitor who holds a pass is not limited until the count passes one and a half times the limit.
+* The check solves itself in the browser. Where it cannot, the visitor can solve a sum or answer a question (German and English; other languages get English). It works without JavaScript, sets no cookie and contacts no other website.
+* After several wrong answers a page lets the visitor ask the operator for access. Under Firewall, Challenge, you see these requests, let a visitor through for a limited time and add exceptions for an address range or a path. Every exception has a reason and an end date. An address range is at least a /24 (IPv4) or a /48 (IPv6).
+* Sign-in: a locked-out address is asked for the check instead of being turned away for 15 minutes. Solving it ends the lockout and is used up with it, so each new series of failed attempts needs a new one.
+* The duration settings for request-limit blocks no longer have an effect, because nothing is blocked there any more.
+* A visitor who answers wrongly over and over is held back for a while: after 20 wrong answers within a day (per visitor, never per account) the page for asking the operator replaces new tasks for 15 minutes. Both numbers are set under Firewall, Challenge; 0 switches the timeout off.
+* A task that ran out of time before it was sent now says so and is not counted as a wrong answer.
+* The address lists that crawler operators publish about themselves are now fetched once a week by default, so bot verification does not go quiet when the shipped list ages out. It can be switched off under Firewall, Bot verification, and the privacy page lists it. The shipped lists are refreshed.
+* The privacy page lists what the check keeps on the server and for how long.
 
-= 3.9.9 =
-A plugin file that is exactly what its author published is no longer reported as modified.
+= 3.9.13 =
+The challenge for a false bot claim can no longer end in a loop.
 
-* WordPress.org sometimes publishes two valid hashes for one file, when its published revision changed within a release. The check read only one of them, or the list as if it were a single value, so an unchanged file was reported as modified while "View differences" showed nothing. A file is now clean when it matches any published hash, for plugins, themes, the check after an update and the test whether a file is the published original. A file that matches none is still reported.
+* A browser that solves the challenge but keeps no cookies is let through on its next request instead of being asked again.
+* A solution that does not hold is not asked for a second time, and a browser that was shown the page a moment ago and did not answer it (no JavaScript, for instance) is let through on the next page view.
+* Nothing else changes: a request that cannot be answered with a page still goes through, and no address is blocked.
 
-= 3.9.8 =
-The lists of what the scanner looks for no longer trip a web host's virus scanner.
+= 3.9.12 =
+A visitor whose bot claim turns out to be false no longer gets the address blocked.
 
-* The signature file and the changelog named well-known web shells and the calls a backdoor is made of in plain text, so a host's scanner that matches on text reported both as malware. The signature file now writes one character of each such word as an escape, and the changelog describes such code in words. The scanner reads exactly the same signatures as before.
-* Importing signatures keeps the file in that form.
+* A request whose User-Agent named a known crawler (Googlebot, Applebot and others) but came from an address that crawler does not use put that address on the block list for 24 hours. Behind a translation proxy, or any service that passes on the visitor's User-Agent from its own address, that shut out every visitor who came through it. Such a request now gets a short challenge page instead. A person passes it, a script is slowed down, and nothing is stored against the address.
+* The challenge is shown for page views only. A form post, an AJAX call or a request for a file goes through and is recorded.
+* The setting is now called "Challenge claims that were proven false". Its key and its default are unchanged. Blocks of this kind that already exist stay on the list until they run out, and can be removed on the IP blocks page.
 
-= 3.9.7 =
-The list of outgoing destinations now also shows the calls this site makes to SilentShield.
+= 3.9.11 =
+You can now say "that is a false alarm" about a finding in a file, separately from ignoring it.
 
-* The service was on the allowlist because refusing it would stop a feature, and so it never appeared anywhere. It is now counted in the list of destinations (first and last use, in how many hours it was used, which plugin or file made the call), still without any judgement: no log line, no decision, and the call always goes through, whatever the rules for other destinations are.
-* A counted destination does not count towards the baseline and does not restart its quiet time.
-* Only the service and the hosts below its name are counted. A lookalike such as evil-silentshield.io is still an unfamiliar destination.
+* A new action on a finding in a file, "False alarm", ignores the file and records that the rule that flagged it was wrong here. Plain "Ignore" stays as it was and says nothing about the rule. Files ignored before this version count as ignored only.
+* For each finding in a file the scanner now also works out the SHA-256 checksum, but only when an add-on asks for it, never while a page is shown and not for files above 5 MB. The MD5 checksum is unchanged. Nothing is sent by this plugin.
+* The scanner keeps the severity and the signature set next to the rule that matched.
+* Behind a proxy that was never entered in the settings, the address the plugin sees is the proxy's. The visitor fingerprint for the SilentShield list is no longer made from it, so the list cannot turn everybody behind that proxy into one visitor. Cloudflare and proxies you entered are unaffected.
+* A script with a name that only malware uses (a hidden .ht*.appconfig.php file anywhere, it-api.php or wp-itapi.php in the installation root, wp-admin or wp-includes) is now reported as malware at critical severity and put on the block list, instead of as an unpublished file.
 
 == Upgrade Notice ==
+
+= 3.10.0 =
+No address is blocked by the request limit, a decoy URL, a false bot claim or a sign-in lockout any more. Visitors are asked for a short check instead.
+
+= 3.9.13 =
+A false bot claim can no longer leave a visitor in a loop of challenge pages.
+
+= 3.9.12 =
+A false bot claim now gets a short challenge page instead of a 24-hour block of the address. Fixes visitors of translated pages being shut out.
+
+= 3.9.11 =
+A new "False alarm" action on findings in files, kept apart from "Ignore".
 
 = 3.9.10 =
 Fewer false alarms: access-only .htaccess files, limits-only php.ini files, six malware rules that hit library code, and plugins updated by a remote tool.
@@ -429,13 +449,13 @@ A blocked search engine used to be answered 403, which removes your pages from G
 
 * Configurable request rate limits per IP
 * Separate rate limits for REST API endpoints
-* 404 rate limiting to detect and block vulnerability scanners
-* Automatic IP blocking on limit exceeded
+* 404 rate limiting to detect vulnerability scanners
+* A short check, or a single refusal, when a limit is exceeded. No address is blocked.
 * IP whitelist for trusted addresses
 
 **Login Protection**
 
-* Brute force prevention with automatic lockout (5 attempts / 15 min)
+* Brute force prevention: a locked-out address is asked for a short check (5 attempts / 15 min)
 * Two-factor authentication (TOTP) with QR code setup
 * Recovery codes for 2FA
 * Login honeypot for bot detection

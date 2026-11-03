@@ -121,6 +121,10 @@
 	}
 
 	function submit(nonce) {
+		// A person has begun answering a task on the page: do not take the page away.
+		if (window.f12secChallengeBusy) {
+			return;
+		}
 		nonceField.value = String(nonce);
 		form.submit();
 	}

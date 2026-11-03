@@ -95,6 +95,8 @@ delete_option('f12_security_monitoring_token');
 delete_option('f12_security_monitoring_panel_url');
 delete_option('f12_security_monitoring_site_id');
 delete_option('f12_security_monitoring_outbox');
+delete_option('f12sec_challenge_exceptions');
+delete_option('f12sec_challenge_requests');
 delete_option('f12sec_ss_pepper');
 delete_option('f12sec_ss_pepper_failed');
 delete_option('f12sec_ss_http_pause');

@@ -89,6 +89,10 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         'rate_limit_block_duration'     => [60, 604800],
 
+        // 0 switches the challenge timeout off; the minutes have to be at least one.
+        'challenge_lockout_failures'    => [0, 1000],
+        'challenge_lockout_minutes'     => [1, 10080],
+
         // The readme has promised 0-90 since this setting existed; the endpoint
         // simply never held anybody to it.
         'auth_2fa_grace_period_days'     => [0, 90],

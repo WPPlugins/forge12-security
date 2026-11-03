@@ -132,5 +132,9 @@ class ControllerFirewall extends BaseController
         $app = $this->get_app();
         $model = new \Forge12\Security\Model\Model_IPBlock($app);
         $model->cleanup_expired();
+
+        // Same run: help requests and exceptions past their retention leave the database too.
+        \Forge12\Security\Core\Challenge_Requests::purge();
+        \Forge12\Security\Core\Challenge_Exceptions::purge();
     }
 }

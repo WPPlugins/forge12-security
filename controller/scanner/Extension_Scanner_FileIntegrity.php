@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\KnownBadFiles;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\ScanExclusions;
 use Forge12\Security\Forge12_Security;
@@ -2220,15 +2221,32 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             // report_unpublished_files(), because it is the same question.
             $executable = self::is_executable_name(basename($relative_path)) && !self::is_inert_server_config($absolute_path);
 
+            // A name that only malware uses is called that, not "not part of core".
+            $bad_name = $executable ? KnownBadFiles::rule_for($relative_path) : '';
+
             if ($executable) {
-                $row['matched_rule']     = __('Executable file not part of WordPress core', 'forge12-security');
-                $row['matched_category'] = 'Integrity';
+                $row['matched_rule']     = '' !== $bad_name ? $bad_name : __('Executable file not part of WordPress core', 'forge12-security');
+                $row['matched_category'] = '' !== $bad_name ? 'Malware' : 'Integrity';
                 $row['matched_kind']     = 'unpublished';
             }
 
             $this->record_file($model, $relative_path, $row);
 
-            if ($executable) {
+            if ('' !== $bad_name) {
+                do_action(
+                    'forge12_security/log',
+                    'malware_detected',
+                    /* translators: 1: malware signature name, 2: file path */
+                    sprintf(__('Malware signature "%1$s" detected in: %2$s', 'forge12-security'), $bad_name, $relative_path),
+                    'critical',
+                    [
+                        'file'     => $relative_path,
+                        'rule'     => $bad_name,
+                        'category' => 'Malware',
+                        'severity' => 'critical',
+                    ]
+                );
+            } elseif ($executable) {
                 do_action(
                     'forge12_security/log',
                     'unpublished_core_file',
@@ -2570,7 +2588,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $absolute = str_replace('\\', '/', (string) $file_info->getPathname());
 
-        if (self::is_expected_in_data_dir($absolute, $exclusions)) {
+        // A name only malware uses is not excused by the place or by looking harmless.
+        $bad_name = '' !== KnownBadFiles::rule_for($relative_path);
+
+        if (!$bad_name && self::is_expected_in_data_dir($absolute, $exclusions)) {
             return;
         }
 
@@ -2589,7 +2610,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $candidates = (array) ($this->state['data_candidates'] ?? []);
 
-        if (count($candidates) >= self::DATA_DIR_MAX_CANDIDATES) {
+        if (!$bad_name && count($candidates) >= self::DATA_DIR_MAX_CANDIDATES) {
             $this->state['data_truncated'] = true;
 
             return;
@@ -2852,13 +2873,19 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             return 0;
         }
 
-        $groups = [];
+        $groups   = [];
+        $findings = 0;
 
         foreach ($candidates as $relative_path) {
+            // A name only malware uses is reported on its own, never folded into a group of look-alikes.
+            if ('' !== KnownBadFiles::rule_for($relative_path)) {
+                $findings += $this->record_data_dir_finding($model, $relative_path, 1, self::data_dir_group($relative_path));
+
+                continue;
+            }
+
             $groups[self::data_dir_group($relative_path)][] = $relative_path;
         }
-
-        $findings = 0;
 
         foreach ($groups as $group => $files) {
             if (count($files) <= self::DATA_DIR_GROUP_LIMIT) {
@@ -2939,14 +2966,16 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             )
             : __('Executable code in a directory that should only hold data', 'forge12-security');
 
+        $bad_name = KnownBadFiles::rule_for($relative_path);
+
         $this->record_file($model, $relative_path, [
             'expected_hash'    => '',
             'current_hash'     => (string) md5_file($absolute_path),
             'status'           => 'added',
             'file_size'        => (int) filesize($absolute_path),
             'last_scanned'     => current_time('mysql', true),
-            'matched_rule'     => $rule,
-            'matched_category' => 'Location',
+            'matched_rule'     => '' !== $bad_name ? $bad_name : $rule,
+            'matched_category' => '' !== $bad_name ? 'Malware' : 'Location',
             // Thirteen characters: the column holds twenty, and a kind that is
             // silently truncated stops matching anywhere it is compared.
             'matched_kind'     => 'data_dir_exec',
@@ -2966,6 +2995,24 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             ),
             'warning'
         );
+
+        if ('' !== $bad_name) {
+            do_action(
+                'forge12_security/log',
+                'malware_detected',
+                /* translators: 1: malware signature name, 2: file path */
+                sprintf(__('Malware signature "%1$s" detected in: %2$s', 'forge12-security'), $bad_name, $relative_path),
+                'critical',
+                [
+                    'file'     => $relative_path,
+                    'rule'     => $bad_name,
+                    'category' => 'Malware',
+                    'severity' => 'critical',
+                ]
+            );
+
+            return 1;
+        }
 
         do_action(
             'forge12_security/log',
@@ -3364,12 +3411,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 continue;
             }
 
+            $relative_path = $relative_base . '/' . $inside;
+            $bad_name      = KnownBadFiles::rule_for($relative_path);
+
             // A directory-index stub: nothing in it runs, or all it does is answer 404.
-            if (self::is_inert_php($file_info->getPathname()) || self::is_guard_stub_php($file_info->getPathname())) {
+            // Not for a name only malware uses; a harmless-looking body does not excuse it.
+            if ('' === $bad_name && (self::is_inert_php($file_info->getPathname()) || self::is_guard_stub_php($file_info->getPathname()))) {
                 continue;
             }
-
-            $relative_path = $relative_base . '/' . $inside;
 
             if (ScanExclusions::matches($relative_path)) {
                 continue;
@@ -3381,8 +3430,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 'status'           => 'added',
                 'file_size'        => (int) $file_info->getSize(),
                 'last_scanned'     => current_time('mysql', true),
-                'matched_rule'     => __('Executable file not part of the published package', 'forge12-security'),
-                'matched_category' => 'Integrity',
+                'matched_rule'     => '' !== $bad_name ? $bad_name : __('Executable file not part of the published package', 'forge12-security'),
+                'matched_category' => '' !== $bad_name ? 'Malware' : 'Integrity',
                 'matched_kind'     => 'unpublished',
             ]);
 
@@ -3400,6 +3449,24 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 ),
                 'warning'
             );
+
+            if ('' !== $bad_name) {
+                do_action(
+                    'forge12_security/log',
+                    'malware_detected',
+                    /* translators: 1: malware signature name, 2: file path */
+                    sprintf(__('Malware signature "%1$s" detected in: %2$s', 'forge12-security'), $bad_name, $relative_path),
+                    'critical',
+                    [
+                        'file'     => $relative_path,
+                        'rule'     => $bad_name,
+                        'category' => 'Malware',
+                        'severity' => 'critical',
+                    ]
+                );
+
+                continue;
+            }
 
             do_action(
                 'forge12_security/log',
@@ -4983,6 +5050,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             'original' => $original_content,
             'current'  => $current_content,
             'diff'     => $diff,
+            // The diff folds \r\n into \n, the hash check compares the bytes. A file
+            // that differs only there is reported as changed and shows no changed line.
+            'line_endings_only' => self::differs_only_in_line_endings($original_content, $current_content),
         ];
     }
 
@@ -5169,6 +5239,24 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         wp_delete_file($tmp_file);
 
         return $content !== false ? $content : null;
+    }
+
+    /**
+     * Whether two texts are the same apart from their line endings.
+     *
+     * @param string $original The published text.
+     * @param string $current  The text on disk.
+     * @return bool True when the bytes differ but the text does not.
+     */
+    public static function differs_only_in_line_endings(string $original, string $current): bool
+    {
+        if ($original === $current) {
+            return false;
+        }
+
+        $fold = static fn(string $text): string => str_replace(["\r\n", "\r"], "\n", $text);
+
+        return $fold($original) === $fold($current);
     }
 
     private function compute_unified_diff(string $original, string $current, string $filename = ''): array

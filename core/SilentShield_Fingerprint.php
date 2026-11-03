@@ -82,6 +82,11 @@ final class SilentShield_Fingerprint
                 return '';
             }
 
+            // Behind a proxy nobody entered, the address is the proxy's: no visitor to speak of.
+            if (TrustedProxies::forwarding_unresolved()) {
+                return '';
+            }
+
             $gdpr = Forge12_Security::getInstance()->get_controller(ControllerGDPR::class);
             $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
             if (!$anonymizer) {

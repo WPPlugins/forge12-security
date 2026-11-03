@@ -11,6 +11,9 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\Challenge_Flow;
+use Forge12\Security\Core\Challenge_Identity;
+use Forge12\Security\Core\Challenge_Pass;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Forge12_Security;
@@ -66,6 +69,7 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         add_filter('authenticate', [$this, 'check_login_attempts'], 30, 3);
         add_action('wp_login_failed', [$this, 'record_failed_login'], 10, 2);
         add_action('wp_login', [$this, 'clear_failed_logins'], 10, 2);
+        add_action('login_init', [$this, 'challenge_when_locked'], 1);
 
         $settings = Forge12_Security::getInstance()->get_settings();
 
@@ -324,6 +328,80 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
     }
 
     /**
+     * Ask a locked-out address for the check instead of showing the sign-in form.
+     *
+     * Runs when the sign-in page starts. An address that has failed too often is
+     * not turned away for a quarter of an hour: it is asked to prove the check, and
+     * the lockout ends when it does. The challenge ends in every case (see
+     * Challenge_Gate), so nobody is left outside.
+     *
+     * @return void
+     * @since  3.10.0
+     */
+    public function challenge_when_locked(): void
+    {
+        if (!$this->is_locked_out()) {
+            return;
+        }
+
+        $ip_hash = $this->current_ip_hash();
+        $ip      = $this->current_ip();
+
+        if ('' === $ip || '' === $ip_hash) {
+            return;
+        }
+
+        $flow = Challenge_Flow::run($ip, RequestInput::user_agent(), [
+            'page'        => true,
+            'login'       => true,
+            'terminate'   => function (): void {
+                $this->terminate();
+            },
+            'on_decision' => static function (array $decision) use ($ip_hash): void {
+                do_action('forge12_security/log', 'login_locked', sprintf(
+                    /* translators: %s: truncated IP hash */
+                    __('Locked-out address was asked for the check (hash: %s)', 'forge12-security'),
+                    substr($ip_hash, 0, 12) . '...'
+                ), 'warning', [
+                    LogText::KEY => LogText::of('Locked-out address was asked for the check (hash: %s)', [substr($ip_hash, 0, 12) . '...']),
+                    'outcome'    => $decision['action'] . ':' . $decision['reason'],
+                ]);
+            },
+        ]);
+
+        if (Challenge_Flow::CONTINUE === $flow['state']) {
+            $this->release_lock($ip_hash);
+        }
+    }
+
+    /**
+     * End the lockout of an address, forget its failed attempts, and use up the pass that earned it.
+     *
+     * @param string $ip_hash Hash the counters are keyed on.
+     * @return void
+     * @since  3.10.0
+     */
+    private function release_lock(string $ip_hash): void
+    {
+        delete_transient('f12sec_login_locked_' . $ip_hash);
+        delete_transient('f12sec_login_attempts_' . $ip_hash);
+
+        // The pass is used up. Held for its full half hour it would let somebody who solved the
+        // check once try passwords without end; now every series of failed attempts needs a new one.
+        Challenge_Pass::revoke(Challenge_Identity::key($this->current_ip(), RequestInput::user_agent()));
+    }
+
+    /**
+     * End the request. Replaced in tests.
+     *
+     * @return void
+     * @since  3.10.0
+     */
+    protected function terminate(): void
+    {
+        exit;
+    }
+    /**
      * Check whether the current IP is locked out before allowing authentication.
      *
      * @param \WP_User|\WP_Error|null $user     The user object, error, or null.
@@ -353,6 +431,13 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         }
 
         $locked = get_transient('f12sec_login_locked_' . $ip_hash);
+
+        // Somebody who solved the check on the sign-in page is let try again, also here
+        // where no page can be shown (XML-RPC, application passwords).
+        if ($locked && Challenge_Pass::has(Challenge_Identity::key($this->current_ip(), RequestInput::user_agent()))) {
+            $this->release_lock($ip_hash);
+            $locked = false;
+        }
 
         if ($locked) {
             /* translators: %s: truncated IP hash */
@@ -478,21 +563,9 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
                 do_action('forge12_security/log', 'login_locked', sprintf(__('IP locked after %d failed attempts', 'forge12-security'), $attempts), 'high', [LogText::KEY => LogText::of('IP locked after %d failed attempts', [$attempts])]);
             }
 
-            // Auto-block the IP
-            $settings = $app->get_settings();
-            /** @var ControllerFirewall $firewall */
-            $firewall = $app->get_controller(ControllerFirewall::class);
-            if ($firewall) {
-                $ip_block = $firewall->get_extension('ip_block');
-                if ($ip_block) {
-                    $ip_block->block_ip(
-                        $client_ip,
-                        __('Brute force login protection', 'forge12-security'),
-                        'brute_force',
-                        $this->get_lockout_duration()
-                    );
-                }
-            }
+            // The address is not put on the block list. Until the lockout ends, or the
+            // visitor solves the check on the sign-in page (challenge_when_locked), the
+            // sign-in is refused; the rest of the site stays open.
         }
     }
 

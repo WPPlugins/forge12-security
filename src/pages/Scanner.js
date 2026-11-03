@@ -613,6 +613,18 @@ const Scanner = () => {
         finally { setActionLoading((prev) => { const n = { ...prev }; delete n[id]; return n; }); }
     };
 
+    // "Ignore" only hides a finding. This one also says the rule was wrong here.
+    const handleFalsePositive = async (id) => {
+        setActionLoading((prev) => ({ ...prev, [id]: 'falsepositive' }));
+        try {
+            await post(`/scanner/file-integrity/false-positive/${id}`);
+            showToast(__('File marked as a false alarm and ignored.', 'forge12-security'), 'success');
+            if (expandedId === id) setExpandedId(null);
+            await Promise.all([loadResults(), loadSummary()]);
+        } catch { showToast(__('Failed to mark file as a false alarm.', 'forge12-security'), 'error'); }
+        finally { setActionLoading((prev) => { const n = { ...prev }; delete n[id]; return n; }); }
+    };
+
     const handleIgnore = async (id) => {
         setActionLoading((prev) => ({ ...prev, [id]: 'ignore' }));
         try {
@@ -681,7 +693,7 @@ const Scanner = () => {
     };
 
     const handleViewFile = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'file', item, content: data.current || __('File content not available.', 'forge12-security'), signatureMatches: data.signature_matches || [] }); };
-    const handleViewDiff = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'diff', item, diff: data.diff, original: data.original, current: data.current }); };
+    const handleViewDiff = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'diff', item, diff: data.diff, original: data.original, current: data.current, lineEndingsOnly: !!data.line_endings_only }); };
     const handleToggleDetails = (id) => { setExpandedId(expandedId === id ? null : id); };
 
     // --- Derived State ---
@@ -790,6 +802,11 @@ const Scanner = () => {
                         {activeTab !== 'ignored' && (
                             <button className="f12-result-action" onClick={() => handleIgnore(item.id)} disabled={isIgnoring} title={__('Ignore', 'forge12-security')}>
                                 {isIgnoring ? <span className="f12-spinner" /> : <IconIgnore />}<span className="f12-result-action__label">{__('IGNORE', 'forge12-security')}</span>
+                            </button>
+                        )}
+                        {activeTab !== 'ignored' && item.status === 'suspicious' && item.matched_rule && (
+                            <button className="f12-result-action" onClick={() => handleFalsePositive(item.id)} disabled={isIgnoring || actionLoading[item.id] === 'falsepositive'} title={__('The rule is wrong for this file. The file is ignored as well.', 'forge12-security')}>
+                                {actionLoading[item.id] === 'falsepositive' ? <span className="f12-spinner" /> : <IconIgnore />}<span className="f12-result-action__label">{__('FALSE ALARM', 'forge12-security')}</span>
                             </button>
                         )}
                         <button className={`f12-result-action${isExpanded ? ' f12-result-action--active' : ''}`} onClick={() => handleToggleDetails(item._id)} title={__('Details', 'forge12-security')}>
@@ -1407,6 +1424,9 @@ const Scanner = () => {
 
             <Modal isOpen={!!viewModal} onClose={() => setViewModal(null)} className="f12-modal--wide" title={viewModal?.type === 'diff' ? sprintf(__('Differences: %s', 'forge12-security'), viewModal?.item?.file_path || '') : sprintf(__('File: %s', 'forge12-security'), viewModal?.item?.file_path || '')} actions={<button className="f12-btn" onClick={() => setViewModal(null)}>{__('Close', 'forge12-security')}</button>}>
                 {viewModal?.type === 'file' && <CodeViewer content={viewModal.content} filePath={viewModal.item.file_path} showSuspicious={viewModal.item.status === 'suspicious' || viewModal.item.status === 'modified' || viewModal.item.status === 'added'} signatureMatches={viewModal.signatureMatches || []} />}
+                {viewModal?.type === 'diff' && viewModal.lineEndingsOnly && (
+                    <p className="f12-text-secondary" role="note">{__('The text is the same as the published file. Only the line endings differ, so no line is marked below. That happens when a file is copied in text mode or through a tool that converts line endings. The file is reported because its checksum differs.', 'forge12-security')}</p>
+                )}
                 {viewModal?.type === 'diff' && (viewModal.original && viewModal.current ? <DiffView oldContent={viewModal.original} newContent={viewModal.current} oldTitle={__('Original', 'forge12-security')} newTitle={__('Current', 'forge12-security')} /> : <p className="f12-text-secondary">{__('No differences available.', 'forge12-security')}</p>)}
             </Modal>
 

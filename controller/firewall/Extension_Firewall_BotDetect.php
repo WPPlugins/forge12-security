@@ -12,7 +12,9 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BotVerification;
+use Forge12\Security\Core\Challenge_Flow;
 use Forge12\Security\Core\LogText;
+use Forge12\Security\Core\RequestInput;
 use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Forge12_Security;
 
@@ -121,7 +123,7 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
     }
 
     /**
-     * Keep the daily range refresh in step with the setting.
+     * Keep the weekly range refresh in step with the setting.
      *
      * Done on admin_init rather than on every front-end request: the schedule
      * only ever changes when somebody changes the setting, and that happens in
@@ -135,10 +137,16 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
         $enabled   = !empty(Forge12_Security::getInstance()->get_settings()['firewall_bot_ranges_autoupdate']);
         $scheduled = wp_next_scheduled(BotVerification::CRON_HOOK);
 
+        // Installations that scheduled the refresh while it was daily move to weekly.
+        if ($enabled && $scheduled && 'weekly' !== wp_get_schedule(BotVerification::CRON_HOOK)) {
+            wp_clear_scheduled_hook(BotVerification::CRON_HOOK);
+            $scheduled = false;
+        }
+
         if ($enabled && !$scheduled) {
             // Offset so that not every installation asks the same vendor at
             // the same minute.
-            wp_schedule_event(time() + wp_rand(0, 6 * HOUR_IN_SECONDS), 'daily', BotVerification::CRON_HOOK);
+            wp_schedule_event(time() + wp_rand(0, 24 * HOUR_IN_SECONDS), 'weekly', BotVerification::CRON_HOOK);
 
             return;
         }
@@ -245,44 +253,7 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
             }
 
             if (!empty($settings['firewall_bot_block_fake_bots'])) {
-                // Block fake bot
-                /** @var ControllerFirewall $firewall */
-                $firewall = $app->get_controller(ControllerFirewall::class);
-                if ($firewall) {
-                    $ip_block = $firewall->get_extension('ip_block');
-                    if ($ip_block) {
-                        $duration = (int)($settings['firewall_bot_block_duration'] ?? 86400);
-                        $ip_block->block_ip(
-                            $client_ip,
-                            /* translators: %s: bot name being impersonated */
-                            sprintf(__('Fake bot detected: impersonating %s', 'forge12-security'), $result['claimed']),
-                            'bot_blocked',
-                            $duration
-                        );
-                    }
-                }
-
-                do_action('forge12_security/log', 'bot_blocked', sprintf(
-                    /* translators: 1: bot name being impersonated, 2: how it was disproven */
-                    __('Fake bot blocked: impersonating %1$s (disproven by %2$s)', 'forge12-security'),
-                    $result['claimed'],
-                    $result['method']
-                ), 'warning', [
-                    'claimed_bot' => $result['claimed'],
-                    'method'      => $result['method'],
-                    LogText::KEY  => LogText::of('Fake bot blocked: impersonating %1$s (disproven by %2$s)', [$result['claimed'], $result['method']]),
-                    'reason'      => $result['reason'],
-                    'user_agent'  => $user_agent,
-                    'ip_hash'     => substr($ip_hash, 0, 12) . '...',
-                ]);
-
-                status_header(403);
-                nocache_headers();
-                wp_die(
-                    esc_html__('Access denied.', 'forge12-security'),
-                    esc_html__('Forbidden', 'forge12-security'),
-                    ['response' => 403]
-                );
+                $this->challenge_forged_claim($result, $user_agent, $ip_hash, $client_ip);
             }
 
             return;
@@ -302,6 +273,67 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
                 ]);
             }
         }
+    }
+
+    /**
+     * Answer a disproven bot claim with the challenge. The address is not blocked.
+     *
+     * A disproven claim says the request did not come from where its User-Agent
+     * says, not that a person is behind it. A translation proxy forwards the
+     * User-Agent of whoever it fetches for, from its own address, so blocking
+     * that address shut every visitor of the translated pages out for a day.
+     *
+     * What happens is decided by Challenge_Gate: a visitor who solved the check
+     * holds a pass kept on this server (no cookie), one who answers wrongly too
+     * often or asks too fast gets the help page, one who is shown the page again
+     * and again without answering is let through, and everybody else gets the
+     * challenge. The challenge ends in every case.
+     *
+     * Only page views and the plugin's own two forms are answered with a page.
+     * A form post of the site, an AJAX call or a request for a file goes on
+     * untouched, since an interstitial there destroys what was sent.
+     *
+     * @param array  $result     Verdict of BotVerification::verify_claim().
+     * @param string $user_agent The User-Agent header value.
+     * @param string $ip_hash    Hash of the client address.
+     * @param string $client_ip  The client address.
+     * @return void
+     * @since  3.9.12
+     */
+    private function challenge_forged_claim(array $result, string $user_agent, string $ip_hash, string $client_ip): void
+    {
+        Challenge_Flow::run($client_ip, $user_agent, [
+            'terminate'   => function (): void {
+                $this->terminate();
+            },
+            'on_decision' => static function (array $decision) use ($result, $user_agent, $ip_hash): void {
+                do_action('forge12_security/log', 'bot_blocked', sprintf(
+                    /* translators: 1: bot name being impersonated, 2: how it was disproven */
+                    __('Fake bot challenged: impersonating %1$s (disproven by %2$s)', 'forge12-security'),
+                    $result['claimed'],
+                    $result['method']
+                ), 'warning', [
+                    'claimed_bot'     => $result['claimed'],
+                    'method'          => $result['method'],
+                    LogText::KEY      => LogText::of('Fake bot challenged: impersonating %1$s (disproven by %2$s)', [$result['claimed'], $result['method']]),
+                    'reason'          => $result['reason'],
+                    'outcome'         => $decision['action'] . ':' . $decision['reason'],
+                    'user_agent'      => $user_agent,
+                    'ip_hash'         => substr($ip_hash, 0, 12) . '...',
+                    'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'bot_blocked'),
+                ]);
+            },
+        ]);
+    }
+    /**
+     * End the request.
+     *
+     * @return void
+     * @since  3.9.12
+     */
+    protected function terminate(): void
+    {
+        exit;
     }
 
     /**

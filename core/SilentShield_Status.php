@@ -136,6 +136,8 @@ final class SilentShield_Status
 
         return [
             'has_list' => SilentShield_Feed::has_current_list(),
+            // A list was stored and has run out: it is not used any more, which is not the same as having none.
+            'expired'  => (int) ($meta['expires'] ?? 0) > 0 && !SilentShield_Feed::has_current_list(),
             'seq'      => (int) ($meta['seq'] ?? 0),
             'issued'   => (int) ($meta['issued'] ?? 0),
             'expires'  => (int) ($meta['expires'] ?? 0),

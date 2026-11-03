@@ -183,14 +183,14 @@ const BotVerification = () => {
                     checked={!!settings.firewall_bot_block_fake_bots}
                     disabled={!detection}
                     onChange={(v) => saveSettings({ firewall_bot_block_fake_bots: v })}
-                    label={__('Block claims that were proven false', 'forge12-security')}
-                    description={__('A visitor calling itself Googlebot from an address Google does not own is blocked, and the address is blocked for a day.', 'forge12-security')}
+                    label={__('Challenge claims that were proven false', 'forge12-security')}
+                    description={__('A visitor calling itself Googlebot from an address Google does not own gets a short challenge page. A person passes it, a script is slowed down. The address is not blocked.', 'forge12-security')}
                 />
                 <Toggle
                     checked={!!settings.firewall_bot_ranges_autoupdate}
                     onChange={(v) => saveSettings({ firewall_bot_ranges_autoupdate: v })}
-                    label={__('Refresh the published address lists daily', 'forge12-security')}
-                    description={__('Off by default: the lists ship with the plugin, and the site makes no outbound request without this. Switched on, it fetches each vendor list once a day so an ageing list never has to stop being used.', 'forge12-security')}
+                    label={__('Refresh the published address lists weekly', 'forge12-security')}
+                    description={__('On by default: the lists ship with the plugin, but a list past its age limit stops disproving anyone. This fetches each vendor list once a week, from this server and never from a visitor\'s browser, so the lists do not age out between plugin updates. Switched off, nothing is fetched.', 'forge12-security')}
                 />
             </div>
 

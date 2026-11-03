@@ -2,13 +2,18 @@ import { useState, useEffect, useRef, useCallback } from '@wordpress/element';
 import { __, sprintf, _n } from '@wordpress/i18n';
 import { Link } from 'react-router-dom';
 import {
-    ExternalLink, ShieldCheck, Eye, Lock, Hash, SlidersHorizontal, Check, AlertTriangle, ArrowRight,
+    ExternalLink, ShieldCheck, Eye, Lock, Hash, SlidersHorizontal, Check, AlertTriangle, ArrowRight, Network, Zap,
 } from 'lucide-react';
 import { showToast } from '../components/Toast';
 import { AreaChart, Donut, RingGauge, Sparkline, ColumnBars } from '../components/SilentShieldCharts';
 import useApi from '../hooks/useApi';
 import useSettings from '../hooks/useSettings';
 import { ROUTES } from '../utils/constants';
+import { getRegisteredRoutes, getSection } from '../utils/extensions';
+
+// The page of the bot network belongs to the Pro add-on. The tile exists only while the add-on has put
+// that page here, so the free plugin shows nothing in its place and promises nothing.
+const NETWORK_PATH = '/network-reputation';
 
 // The service's own pages, in the language of the signed-in person. Where a key
 // is created, the agreement is accepted and the account is configured. Only ever
@@ -571,6 +576,9 @@ const SilentShield = () => {
         },
     ];
 
+    // The state of the bot network is the add-on's to tell: it stands on the tile only when the add-on delivers it.
+    const NetworkStatus = getSection('silentshield', 'network_status');
+
     return (
         <div className="f12-ss f12-animate-fade-in">
             <div className="f12-ss-top">
@@ -583,12 +591,36 @@ const SilentShield = () => {
                 </a>
             </div>
 
+            <div className="f12-ss-tiles">
+                <div className="f12-pv-card f12-ss-tile">
+                    <span className="f12-pv-tile"><Zap size={18} /></span>
+                    <span className="f12-ss-tile__text">
+                        <strong>{__('SilentShield Dashboard', 'forge12-security')}</strong>
+                        <span>{__('Manage account, API keys & statistics', 'forge12-security')}</span>
+                    </span>
+                    <a className="f12-btn f12-btn--small" href={serviceLink('/login')} target="_blank" rel="noopener noreferrer">
+                        {__('Login', 'forge12-security')} <ExternalLink size={12} />
+                    </a>
+                </div>
+                {getRegisteredRoutes().some((route) => route.path === NETWORK_PATH) && (
+                    <div className="f12-pv-card f12-ss-tile f12-ss-tile--net">
+                        <span className="f12-pv-tile"><Network size={18} /></span>
+                        <span className="f12-ss-tile__text">
+                            <strong>{__('Bot network', 'forge12-security')}</strong>
+                            <span>{__('Websites share hints about bots', 'forge12-security')}</span>
+                        </span>
+                        {typeof NetworkStatus === 'function' && <NetworkStatus />}
+                        <Link className="f12-btn f12-btn--small" to={NETWORK_PATH}>{__('Open', 'forge12-security')}</Link>
+                    </div>
+                )}
+            </div>
+
             {!connected && (
                 <>
                     <section className="f12-ss-card f12-ss-hero">
                         <div className="f12-ss-hero__copy">
                             <span className="f12-ss-badge f12-ss-badge--ok f12-ss-badge--self">{__('Bot defence by Forge12, operated from Germany', 'forge12-security')}</span>
-                            <h2>{__('Tell people from bots apart, without tracking your visitors', 'forge12-security')}</h2>
+                            <h2>{__('Tell people from bots apart', 'forge12-security')}</h2>
                             <p>{__('A behaviour check for your login and a reputation list that is matched on your own server. Watch first, decide later: everything stays off until you switch it on.', 'forge12-security')}</p>
                             <div className="f12-ss-cta">
                                 <a className="f12-btn f12-btn--primary f12-btn--lg" href={serviceLink('/register')} target="_blank" rel="noopener noreferrer">
@@ -628,7 +660,7 @@ const SilentShield = () => {
                                 [ShieldCheck, __('From Germany, without Google', 'forge12-security'), __('The service runs on servers in Germany. No Google script in your visitors\' browsers.', 'forge12-security')],
                                 [Eye, __('Watch first, then decide', 'forge12-security'), __('In "Log only" the list shows who it would affect and never acts.', 'forge12-security')],
                                 [Lock, __('Nobody gets locked out', 'forge12-security'), __('On the login page and in wp-admin a block turns into a task. If the service is down, your site carries on as normal.', 'forge12-security')],
-                                [Hash, __('Hashes instead of addresses', 'forge12-security'), __('Hints never carry the IP address or the User-Agent in clear text, only a keyed hash.', 'forge12-security')],
+                                [Hash, __('Pseudonymous, not anonymous', 'forge12-security'), __('Hints carry a pseudonymous fingerprint instead of the IP address or the User-Agent in clear text. It is pseudonymous, not anonymous: whoever holds the key can recompute the value for an address they already know.', 'forge12-security')],
                                 [SlidersHorizontal, __('Every part has its own switch', 'forge12-security'), __('Everything is off until you switch it on. Every send is written to the audit log with what it contained.', 'forge12-security')],
                                 [Check, __('Matched on your server', 'forge12-security'), __('The list is compared on your server. Nothing about your visitors goes to the service for that.', 'forge12-security')],
                             ].map(([Icon, title, text]) => (
@@ -644,16 +676,15 @@ const SilentShield = () => {
                     <section className="f12-ss-card f12-ss-big">
                         <div className="f12-ss-head">
                             <h2>{__('How it works', 'forge12-security')}</h2>
-                            <span className="f12-ss-chip f12-ss-chip--info">{__('In preparation', 'forge12-security')}</span>
                         </div>
                         <p className="f12-ss-muted" style={{ margin: '0 0 18px' }}>
-                            {__('Your server stays the one that decides. SilentShield only supplies the knowledge. Bot hints and the reputation list are being switched on account by account at SilentShield.', 'forge12-security')}
+                            {__('Your server stays the one that decides. SilentShield only supplies the knowledge.', 'forge12-security')}
                         </p>
                         <div className="f12-ss-flow">
                             {[
                                 ['plain', __('Visitor', 'forge12-security'), __('A request arrives', 'forge12-security'), __('Your website, as usual.', 'forge12-security')],
                                 ['own', __('Your server', 'forge12-security'), __('Firewall and honeypot', 'forge12-security'), __('Spot unusual requests.', 'forge12-security')],
-                                ['service', __('Hint', 'forge12-security'), __('Only a hash', 'forge12-security'), __('Network segment and User-Agent, never in clear text.', 'forge12-security')],
+                                ['service', __('Hint', 'forge12-security'), __('Only a pseudonymous fingerprint', 'forge12-security'), __('Network segment and User-Agent, never in clear text.', 'forge12-security')],
                                 ['service', __('SilentShield', 'forge12-security'), __('Learns and builds the list', 'forge12-security'), __('Signed, for your account only.', 'forge12-security')],
                                 ['own', __('Your server', 'forge12-security'), __('Matches locally', 'forge12-security'), __('The decision stays with you.', 'forge12-security')],
                             ].map(([kind, where, title, text], i, all) => (
@@ -716,7 +747,7 @@ const SilentShield = () => {
                     </section>
 
                     <p className="f12-ss-muted f12-ss-note">
-                        {__('The data processing agreement is recorded when you confirm the email address after registering. The bot hints and the reputation list only start working after that.', 'forge12-security')}{' '}
+                        {__('A data processing agreement (AVV) has to be on record for your SilentShield account before the bot hints and the reputation list work. You accept it in the dashboard under Billing & invoices.', 'forge12-security')}{' '}
                         <a href={serviceLink('/dpa')} target="_blank" rel="noopener noreferrer">{__('Read the data processing agreement', 'forge12-security')}</a>
                     </p>
                 </>
@@ -844,7 +875,10 @@ const SilentShield = () => {
                         <section className="f12-ss-card">
                             <h2>{__('Reputation list', 'forge12-security')}</h2>
                             {!settings.hardening_silentshield_use_feed && <p className="f12-ss-muted" style={{ margin: 0 }}>{__('The reputation list is switched off.', 'forge12-security')}</p>}
-                            {!!settings.hardening_silentshield_use_feed && feed && !feed.has_list && (
+                            {!!settings.hardening_silentshield_use_feed && feed && !feed.has_list && feed.expired && (
+                                <p className="f12-ss-muted" style={{ margin: 0 }}>{__('The list has expired and is no longer used.', 'forge12-security')}</p>
+                            )}
+                            {!!settings.hardening_silentshield_use_feed && feed && !feed.has_list && !feed.expired && (
                                 <p className="f12-ss-muted" style={{ margin: 0 }}>{__('No list stored yet. It is fetched in the background; until then every request passes.', 'forge12-security')}</p>
                             )}
                             {!!settings.hardening_silentshield_use_feed && feed && feed.has_list && (

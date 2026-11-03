@@ -308,7 +308,7 @@ const OnboardingWizard = ({ onComplete }) => {
                     checked={loginSettings.silentshield_enabled}
                     onChange={(v) => setLoginSettings({ ...loginSettings, silentshield_enabled: v })}
                     label={__('SilentShield', 'forge12-security')}
-                    description={__('Tells a person filling in the login form from a script doing it. Needs an API key on the Hardening page.', 'forge12-security')}
+                    description={__('Tells a person filling in the login form from a script doing it. Needs an API key on the SilentShield page.', 'forge12-security')}
                 />
             </div>
         </div>
