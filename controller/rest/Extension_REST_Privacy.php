@@ -194,12 +194,15 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'active'    => $this->module('logging'),
                 'personal'  => true,
                 'purpose'   => __('Recording security-relevant events so an incident can be reconstructed afterwards.', 'forge12-security'),
-                'fields'    => [
+                'fields'    => array_values(array_filter([
                     $ip_note,
+                    !empty($s['log_network_prefix'])
+                        ? __('Network part of the address (for example 203.0.113.0/24), beside refused requests and failed sign-ins', 'forge12-security')
+                        : null,
                     __('WordPress user ID, where the event involved a logged-in user', 'forge12-security'),
                     __('Event type, severity and a description of what happened', 'forge12-security'),
                     __('Date and time', 'forge12-security'),
-                ],
+                ])),
                 'retention' => sprintf(
                     /* translators: %d: number of days */
                     _n('Deleted automatically after %d day.', 'Deleted automatically after %d days.', $log_days, 'forge12-security'),
@@ -894,7 +897,10 @@ class Extension_REST_Privacy extends BaseControllerComponent
 
         if ('de' === $lang) {
             return array_merge($lines, [
-                'security_log' => sprintf('Sicherheitsprotokoll (IP-Adresse, ggf. Benutzerkennung, Ereignis): automatische Löschung nach %d Tagen.', $log_days),
+                'security_log' => sprintf('Sicherheitsprotokoll (IP-Adresse, ggf. Benutzerkennung, Ereignis): automatische Löschung nach %d Tagen.', $log_days)
+                    . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
+                        ? ' Neben abgewiesenen Anfragen und fehlgeschlagenen Anmeldungen wird der Netzabschnitt der Adresse (IPv4 bis zur dritten Stelle, IPv6 die ersten drei Gruppen) gespeichert; er bezeichnet kein einzelnes Gerät.'
+                        : ''),
                 'ip_blocks'    => 'IP-Sperren (IP-Adresse, Grund, Länderkennung): befristete Sperren werden mit Ablauf automatisch gelöscht; manuell gesetzte Sperren bestehen, bis sie aufgehoben werden.',
                 'live_traffic' => sprintf('Zugriffsanzeige (IP-Adresse, aufgerufene Adresse, Browserkennung, Herkunftsseite, ggf. Benutzerkennung, Land): automatische Löschung nach %d Stunden.', $traffic_hours),
                 'rate_limits'  => 'Anfragebegrenzung (IP-Adresse als Hashwert, Zähler): wird mit Ablauf des jeweiligen Zeitfensters verworfen, eine darüber hinausgehende Speicherung findet nicht statt.',
@@ -913,7 +919,10 @@ class Extension_REST_Privacy extends BaseControllerComponent
         }
 
         return array_merge($lines, [
-            'security_log' => sprintf('Security log (IP address, user ID where applicable, event): deleted automatically after %d days.', $log_days),
+            'security_log' => sprintf('Security log (IP address, user ID where applicable, event): deleted automatically after %d days.', $log_days)
+                . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
+                    ? ' Beside refused requests and failed sign-ins the network part of the address (IPv4 up to the third number, IPv6 the first three groups) is stored; it does not identify a single device.'
+                    : ''),
             'ip_blocks'    => 'IP blocks (IP address, reason, country code): a temporary block is deleted when it expires; a block placed by hand stays until it is lifted.',
             'live_traffic' => sprintf('Request view (IP address, requested URL, browser identification, referring page, user ID where applicable, country): deleted automatically after %d hours.', $traffic_hours),
             'rate_limits'  => 'Rate limiting (IP address as a hash, counter): discarded once the time window has passed; nothing is retained beyond it.',

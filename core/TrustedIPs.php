@@ -258,9 +258,24 @@ class TrustedIPs
             return false;
         }
 
+        /**
+         * An address is about to be put on the trusted list.
+         *
+         * Fired with the address in the clear so an add-on can keep a copy under
+         * its own key (the loader of Extended Protection cannot use the stored
+         * hash). Nothing may store the address itself.
+         *
+         * @since 3.10.2
+         *
+         * @param string $ip The address.
+         */
+        do_action('forge12_security/trusted_ip/added', $ip);
+
         $list[] = $hash;
         update_option(self::OPTION, $list);
         self::$current_is_trusted = null;
+
+        do_action('forge12_security/firewall_data_changed');
 
         return true;
     }
@@ -307,6 +322,8 @@ class TrustedIPs
 
         update_option(self::OPTION, $filtered);
         self::$current_is_trusted = null;
+
+        do_action('forge12_security/firewall_data_changed');
 
         return true;
     }

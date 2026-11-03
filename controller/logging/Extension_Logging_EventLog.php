@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\ReportData;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_SecurityLog;
 
@@ -54,7 +55,8 @@ class Extension_Logging_EventLog extends BaseControllerComponent
 
         /** @var ControllerGDPR $gdpr */
         $gdpr = $app->get_controller(ControllerGDPR::class);
-        $ip_data = ['hash' => '', 'encrypted' => ''];
+        $ip_data   = ['hash' => '', 'encrypted' => ''];
+        $client_ip = '';
 
         if ($gdpr) {
             $anonymizer = $gdpr->get_extension('ip_anonymizer');
@@ -63,6 +65,31 @@ class Extension_Logging_EventLog extends BaseControllerComponent
                 $ip_data = $anonymizer->process_ip($client_ip);
             }
         }
+
+        // The network part of the address, for the events the reports are made of. Not the address of one
+        // person (256 hosts or more share it) and written only where the operator has left this on.
+        if ('' !== $client_ip && !isset($details['net']) && !empty($app->get_settings()['log_network_prefix'])
+            && (in_array($event_type, ReportData::BLOCKED, true) || in_array($event_type, ['login_failed', 'login_locked'], true))) {
+            $net = ReportData::network($client_ip);
+
+            if ('' !== $net) {
+                $details['net'] = $net;
+            }
+        }
+
+        /**
+         * The details of an event about to be stored.
+         *
+         * An add-on may add what only it knows (the country of the address). The address is handed over for that
+         * lookup and must not be stored.
+         *
+         * @since 3.11.0
+         *
+         * @param array  $details    Details of the event.
+         * @param string $event_type Event type.
+         * @param string $client_ip  Address of the request, '' where none is known.
+         */
+        $details = (array) apply_filters('forge12_security/log/details', $details, $event_type, $client_ip);
 
         // An event that fires once per request can bury everything else in the
         // log. Callers that know they are in that position ask for a run of

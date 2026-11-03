@@ -91,6 +91,8 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         // 0 switches the challenge timeout off; the minutes have to be at least one.
         'challenge_lockout_failures'    => [0, 1000],
+        'attack_alert_threshold'        => [10, 100000],
+        'attack_alert_pause_minutes'    => [5, 1440],
         'challenge_lockout_minutes'     => [1, 10080],
 
         // The readme has promised 0-90 since this setting existed; the endpoint

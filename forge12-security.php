@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.10.1
+ * Version:           3.11.0
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.10.1');
+define('F12_SECURITY_VERSION', '3.11.0');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -88,6 +88,8 @@ require_once F12_SECURITY_DIR . 'core/Challenge_Gate.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Requests.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Help.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Tasks.php';
+require_once F12_SECURITY_DIR . 'core/MailLayout.php';
+require_once F12_SECURITY_DIR . 'core/ReportData.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Page.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Flow.php';
 require_once F12_SECURITY_DIR . 'core/Component.php';
@@ -1314,6 +1316,13 @@ class Forge12_Security extends BaseApp
 
             // Activity Reports & Dashboard Widget
             'report_email_enabled'          => true,
+            // The mail that says an attack is going on now: this many refused requests within ten minutes.
+            'attack_alert_enabled'          => true,
+            'attack_alert_threshold'        => 100,
+            'attack_alert_pause_minutes'    => 60,
+            // The network part of an address (a.b.c.0/24) is written beside an attack in the log, so the reports can
+            // name where it came from on a site that stores addresses only as hashes.
+            'log_network_prefix'            => true,
             'report_frequency'              => 'weekly',
             'dashboard_widget_enabled'      => true,
 

@@ -169,6 +169,44 @@ const Settings = () => {
                 </div>
             </Card>
 
+            <Card title={__('Reports and attack alert', 'forge12-security')}>
+                <Toggle
+                    checked={!!localSettings.report_email_enabled}
+                    onChange={(v) => handleChange('report_email_enabled', v)}
+                    label={__('Weekly report', 'forge12-security')}
+                    description={__('One email a week: blocked requests, the addresses and kinds of attack seen most, failed sign-ins and changed files.', 'forge12-security')}
+                />
+                <Toggle
+                    checked={!!localSettings.attack_alert_enabled}
+                    onChange={(v) => handleChange('attack_alert_enabled', v)}
+                    label={__('Attack alert', 'forge12-security')}
+                    description={__('An email at once when far more requests than usual are being turned away.', 'forge12-security')}
+                />
+                <div className="f12-form-group">
+                    <label htmlFor="f12-attack-threshold">{__('Alert at this many refused requests within ten minutes', 'forge12-security')}</label>
+                    <input
+                        id="f12-attack-threshold"
+                        type="number"
+                        value={localSettings.attack_alert_threshold ?? 100}
+                        onChange={(e) => handleChange('attack_alert_threshold', Math.max(10, Math.min(100000, parseInt(e.target.value) || 100)))}
+                        min="10"
+                        max="100000"
+                    />
+                </div>
+                <div className="f12-form-group">
+                    <label htmlFor="f12-attack-pause">{__('Pause between two alerts (minutes)', 'forge12-security')}</label>
+                    <input
+                        id="f12-attack-pause"
+                        type="number"
+                        value={localSettings.attack_alert_pause_minutes ?? 60}
+                        onChange={(e) => handleChange('attack_alert_pause_minutes', Math.max(5, Math.min(1440, parseInt(e.target.value) || 60)))}
+                        min="5"
+                        max="1440"
+                    />
+                    <small>{__('While an attack goes on you get one email, then the next only after this pause.', 'forge12-security')}</small>
+                </div>
+            </Card>
+
             <Card title={__('Grouping Alerts', 'forge12-security')}>
                 <div className="f12-form-group">
                     <label>{__('Collect findings for', 'forge12-security')}</label>
@@ -293,6 +331,13 @@ const Settings = () => {
                     label={__('IP Anonymization', 'forge12-security')}
                     description={__('Store IP addresses as HMAC-SHA256 hashes only. Original IPs are never saved.', 'forge12-security')}
                     hint={__('Required for GDPR compliance in most EU countries. When enabled, IPs can still be compared (e.g. for blocking) but cannot be read back. Disable only if you need to view raw IPs in logs.', 'forge12-security')}
+                />
+                <Toggle
+                    checked={!!localSettings.log_network_prefix}
+                    onChange={(v) => handleChange('log_network_prefix', v)}
+                    label={__('Write the network part of an address to the log', 'forge12-security')}
+                    description={__('Beside an attack the log keeps the network the request came from (for example 203.0.113.0/24), so the reports can say where an attack came from. 256 or more addresses share one network; it is not the address of a person.', 'forge12-security')}
+                    hint={__('Off: the reports can name an address only where you store encrypted IPs, and count the rest.', 'forge12-security')}
                 />
                 <Toggle
                     checked={!!localSettings.gdpr_store_encrypted_ip}

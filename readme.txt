@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.10.1
+Stable tag: 3.11.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,14 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.0 =
+A new weekly report, a warning while an attack is going on, and the groundwork for Pro's loader.
+
+* The weekly report is rebuilt so that it shows in every mail program and help desk, without the missing margins and stretched boxes. It lists the 10 addresses turned away most often, the 10 attacks seen most, the 10 failed sign-in names (and whether the user exists), the newest attacks, recently changed files and the updates waiting. Empty sections are left out.
+* New: an email at once when far more requests than usual are being turned away (by default 100 within ten minutes). One mail, then a pause of an hour. It goes to the notification address only. Both numbers are set under Settings, Reports and attack alert.
+* The log now keeps the network part of an address (for example 203.0.113.0/24) beside refused requests and failed sign-ins, so the reports can say where an attack came from on a site that stores addresses only as hashes. It can be switched off under Settings, GDPR / Privacy, and the privacy page lists it.
+* Adding an address to the block list or the trusted list is announced to add-ons. Nothing changes without Forge12 Security Pro 3.10.0.
+
 = 3.10.1 =
 Addresses that the request limit, the sign-in lockout and the decoy URLs blocked before 3.10.0 are let through again.
 
@@ -284,14 +292,10 @@ The challenge for a false bot claim can no longer end in a loop.
 * A solution that does not hold is not asked for a second time, and a browser that was shown the page a moment ago and did not answer it (no JavaScript, for instance) is let through on the next page view.
 * Nothing else changes: a request that cannot be answered with a page still goes through, and no address is blocked.
 
-= 3.9.12 =
-A visitor whose bot claim turns out to be false no longer gets the address blocked.
-
-* A request whose User-Agent named a known crawler (Googlebot, Applebot and others) but came from an address that crawler does not use put that address on the block list for 24 hours. Behind a translation proxy, or any service that passes on the visitor's User-Agent from its own address, that shut out every visitor who came through it. Such a request now gets a short challenge page instead. A person passes it, a script is slowed down, and nothing is stored against the address.
-* The challenge is shown for page views only. A form post, an AJAX call or a request for a file goes through and is recorded.
-* The setting is now called "Challenge claims that were proven false". Its key and its default are unchanged. Blocks of this kind that already exist stay on the list until they run out, and can be removed on the IP blocks page.
-
 == Upgrade Notice ==
+
+= 3.11.0 =
+A new weekly report and a warning while an attack is going on. Best together with Forge12 Security Pro 3.10.0.
 
 = 3.10.1 =
 Visitors that earlier versions blocked automatically are let through again; blocks you set yourself stay.

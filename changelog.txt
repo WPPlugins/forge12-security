@@ -6,6 +6,14 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.11.0 =
+A new weekly report, a warning while an attack is going on, and the groundwork for Pro's loader.
+
+* The weekly report is rebuilt so that it shows in every mail program and help desk, without the missing margins and stretched boxes. It lists the 10 addresses turned away most often, the 10 attacks seen most, the 10 failed sign-in names (and whether the user exists), the newest attacks, recently changed files and the updates waiting. Empty sections are left out.
+* New: an email at once when far more requests than usual are being turned away (by default 100 within ten minutes). One mail, then a pause of an hour. It goes to the notification address only. Both numbers are set under Settings, Reports and attack alert.
+* The log now keeps the network part of an address (for example 203.0.113.0/24) beside refused requests and failed sign-ins, so the reports can say where an attack came from on a site that stores addresses only as hashes. It can be switched off under Settings, GDPR / Privacy, and the privacy page lists it.
+* Adding an address to the block list or the trusted list is announced to add-ons. Nothing changes without Forge12 Security Pro 3.10.0.
+
 = 3.10.1 =
 Addresses that the request limit, the sign-in lockout and the decoy URLs blocked before 3.10.0 are let through again.
 

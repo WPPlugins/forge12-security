@@ -18,6 +18,7 @@ require_once __DIR__ . '/Extension_Logging_EmailNotify.php';
 require_once __DIR__ . '/Extension_Logging_AuditLog.php';
 require_once __DIR__ . '/Extension_Logging_LiveTraffic.php';
 require_once __DIR__ . '/Extension_Logging_WeeklyReport.php';
+require_once __DIR__ . '/Extension_Logging_AttackAlert.php';
 
 /**
  * Logging controller that manages security event logging and email notifications.
@@ -45,6 +46,9 @@ class ControllerLogging extends BaseController
         // wrong, so a healthy site would otherwise never hear from this plugin
         // at all — and silence reads the same as a plugin that has stopped.
         $this->extensions['weekly_report'] = new Extension_Logging_WeeklyReport($this);
+
+        // The mail that says an attack is going on now, driven by the events themselves.
+        $this->extensions['attack_alert'] = new Extension_Logging_AttackAlert($this);
 
         // Pro extensions (digest, reports, audit trail) are registered by the
         // Pro plugin via the forge12_security/logging/init hook.

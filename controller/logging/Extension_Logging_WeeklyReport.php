@@ -13,6 +13,8 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\AlertRecipients;
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\CronHealth;
+use Forge12\Security\Core\MailLayout;
+use Forge12\Security\Core\ReportData;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_SecurityLog;
 
@@ -243,48 +245,20 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
         $app   = Forge12_Security::getInstance();
         $table = (new Model_SecurityLog($app))->get_table_name();
         $now   = current_time('mysql', true);
-
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery -- Aggregates over the plugin's own log; no caching layer applies to a weekly report.
-        $by_type = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT event_type, COUNT(*) AS count FROM $table
-                 WHERE created_at >= DATE_SUB(%s, INTERVAL 7 DAY)
-                 GROUP BY event_type ORDER BY count DESC",
-                $now
-            ),
-            ARRAY_A
-        );
-
-        // One encrypted sample per address, so a readable address can be shown
-        // where the site stores one. MAX() picks an arbitrary row of the group,
-        // which is all that is needed: every row for one hash is the same
-        // address.
-        $top_ips = $wpdb->get_results(
-            $wpdb->prepare(
-                "SELECT ip_hash, MAX(ip_encrypted) AS sample, COUNT(*) AS count FROM $table
-                 WHERE created_at >= DATE_SUB(%s, INTERVAL 7 DAY)
-                   AND ip_hash != ''
-                   AND event_type IN ('ip_block_created', 'waf_blocked', 'login_failed', 'login_locked', 'rate_limited', 'bot_blocked', 'country_blocked')
-                 GROUP BY ip_hash ORDER BY count DESC LIMIT 10",
-                $now
-            ),
-            ARRAY_A
-        );
+        $since = gmdate('Y-m-d H:i:s', time() - WEEK_IN_SECONDS);
 
         // Event names spelled as they are actually logged. The Pro version of
         // this report counted 'file_scan_complete' and 'file_suspicious',
         // neither of which is ever written, so those figures read zero on every
         // site for as long as the report has existed.
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery -- Aggregates over the plugin's own log; no caching layer applies to a weekly report.
         $totals = $wpdb->get_row(
             $wpdb->prepare(
                 "SELECT
                     SUM(CASE WHEN event_type IN ('login_success','audit_login_success') THEN 1 ELSE 0 END) AS logins_ok,
-                    SUM(CASE WHEN event_type IN ('login_failed','audit_login_failed') THEN 1 ELSE 0 END) AS logins_failed,
                     SUM(CASE WHEN event_type = 'login_locked' THEN 1 ELSE 0 END) AS lockouts,
-                    SUM(CASE WHEN event_type IN ('waf_blocked','ip_block_created','rate_limited','rate_limited_404','country_blocked','bot_blocked') THEN 1 ELSE 0 END) AS blocked,
                     SUM(CASE WHEN event_type = 'file_scan_completed' THEN 1 ELSE 0 END) AS scans,
                     SUM(CASE WHEN event_type = 'malware_detected' THEN 1 ELSE 0 END) AS malware,
-                    SUM(CASE WHEN event_type = 'file_modified' THEN 1 ELSE 0 END) AS files_changed,
                     COUNT(*) AS total
                  FROM $table WHERE created_at >= DATE_SUB(%s, INTERVAL 7 DAY)",
                 $now
@@ -293,56 +267,64 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
         );
         // phpcs:enable WordPress.DB.DirectDatabaseQuery
 
+        $totals = is_array($totals) ? $totals : [];
+
+        // The lists, from the same rows, so a figure and the table under it cannot disagree.
+        $events = ReportData::attacks($since);
+        $logins = ReportData::failed_logins($since, 10);
+        $files  = ReportData::changed_files($since, 10);
+
+        $totals['blocked']       = ReportData::total($events);
+        $totals['logins_failed'] = $logins['total'];
+        $totals['files_changed'] = count($files['rows']) + $files['more'];
+
         return [
-            'from'    => gmdate('Y-m-d', strtotime('-7 days')),
-            'to'      => gmdate('Y-m-d'),
-            'by_type' => is_array($by_type) ? $by_type : [],
-            'top_ips' => is_array($top_ips) ? $top_ips : [],
-            'totals'  => is_array($totals) ? $totals : [],
+            'from'      => gmdate('Y-m-d', strtotime('-7 days')),
+            'to'        => gmdate('Y-m-d'),
+            'totals'    => $totals,
+            'events'    => $events,
+            'addresses' => ReportData::top_addresses($events, 10),
+            'hidden'    => ReportData::unresolved($events),
+            'countries' => ReportData::top_countries($events, 10),
+            'reasons'   => ReportData::top_reasons($events, 10),
+            'recent'    => ReportData::recent($events, 10),
+            'logins'    => $logins,
+            'files'     => $files,
+            'updates'   => $this->updates_needed(),
             // A report that reads "nothing happened" while the scheduler is dead
             // is the worst thing this mail can say: nothing happened because
             // nothing ran. It goes above the figures, not below them.
-            'cron'    => CronHealth::report(),
+            'cron'      => CronHealth::report(),
         ];
     }
 
     /**
-     * A readable address for a log row, or null when only the hash exists.
+     * Plugins and themes with an update waiting, from what WordPress already knows.
      *
-     * This plugin hashes addresses by default and can be told to keep an
-     * encrypted copy as well. Where it has one, the report shows the address —
-     * a table of `633591bfb343…` tells the reader nothing whatever. Where it
-     * has not, the row is counted rather than dressed up.
-     *
-     * @param string $encrypted The stored ip_encrypted value.
-     * @return string|null
-     * @since  3.3.15
+     * @return array<int, array{kind: string, name: string, version: string}>
+     * @since  3.11.0
      */
-    private function readable_ip(string $encrypted): ?string
+    private function updates_needed(): array
     {
-        if ('' === $encrypted) {
-            return null;
+        $out = [];
+
+        foreach (['plugin' => 'update_plugins', 'theme' => 'update_themes'] as $kind => $transient) {
+            $info = get_site_transient($transient);
+
+            foreach ((array) ($info->response ?? []) as $key => $item) {
+                $item = (array) $item;
+                $slug = (string) ($item['slug'] ?? $item['theme'] ?? dirname((string) $key));
+
+                $out[] = [
+                    'kind'    => $kind,
+                    'name'    => '' !== $slug && '.' !== $slug ? $slug : (string) $key,
+                    'version' => (string) ($item['new_version'] ?? ''),
+                ];
+            }
         }
 
-        $controller = Forge12_Security::getInstance()->get_controller(ControllerGDPR::class);
-        $anonymizer = $controller ? $controller->get_extension('ip_anonymizer') : null;
-
-        if (!$anonymizer || !method_exists($anonymizer, 'decrypt_ip')) {
-            return null;
-        }
-
-        $ip = (string) $anonymizer->decrypt_ip($encrypted);
-
-        return '' !== $ip ? $ip : null;
+        return $out;
     }
-
-    /**
-     * @param array  $data      The gathered figures.
-     * @param string $host      The site's host name.
-     * @param string $recipient The address this copy goes to.
-     * @return string
-     * @since  3.3.15
-     */
     /**
      * Whose report is this, and who says so at the bottom.
      *
@@ -360,89 +342,187 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
      */
     private function branding(): array
     {
-        $defaults = [
-            'name'     => 'Forge12 Security',
-            'logo_url' => '',
-            'footer'   => __('This is an automated message from Forge12 Security.', 'forge12-security'),
-        ];
-
-        /**
-         * The sender this report presents itself as.
-         *
-         * @param array $branding name, logo_url and footer.
-         * @since 3.4.4
-         */
-        $branding = apply_filters('forge12_security/report/branding', $defaults);
-
-        if (!is_array($branding)) {
-            return $defaults;
-        }
-
-        $branding = array_merge($defaults, $branding);
-
-        // A logo is put into an <img src> in a mail. Anything that is not a
-        // plain http(s) URL is dropped rather than escaped into place.
-        $logo = esc_url_raw((string) $branding['logo_url']);
-
-        if ('' !== $logo && !preg_match('#^https?://#i', $logo)) {
-            $logo = '';
-        }
-
-        return [
-            'name'     => trim((string) $branding['name']) !== '' ? (string) $branding['name'] : $defaults['name'],
-            'logo_url' => $logo,
-            'footer'   => trim((string) $branding['footer']) !== '' ? (string) $branding['footer'] : $defaults['footer'],
-        ];
+        return MailLayout::brand();
     }
 
+    /**
+     * @param array  $data      The gathered figures.
+     * @param string $host      The site's host name.
+     * @param string $recipient The address this copy goes to.
+     * @return string
+     * @since  3.3.15
+     */
     private function build_html(array $data, string $host, string $recipient): string
     {
-        $t = $data['totals'];
+        // Whoever builds the data (a filter, a test) need not know every list; what is missing is empty.
+        $data += [
+            'totals'    => [],
+            'addresses' => [],
+            'hidden'    => 0,
+            'countries' => [],
+            'reasons'   => [],
+            'recent'    => [],
+            'logins'    => ['rows' => [], 'total' => 0],
+            'files'     => ['rows' => [], 'more' => 0],
+            'updates'   => [],
+            'cron'      => [],
+        ];
 
-        $tiles = $this->tiles([
-            __('Requests blocked', 'forge12-security')  => (int) ($t['blocked'] ?? 0),
-            __('Failed logins', 'forge12-security')     => (int) ($t['logins_failed'] ?? 0),
-            __('Malware found', 'forge12-security')     => (int) ($t['malware'] ?? 0),
-            __('Files changed', 'forge12-security')     => (int) ($t['files_changed'] ?? 0),
+        $t     = $data['totals'];
+        $brand = $this->branding();
+        $body  = '';
+
+        if ('critical' === ($data['cron']['state'] ?? '')) {
+            $body .= MailLayout::notice(
+                __('Scheduled work is not running on this site', 'forge12-security'),
+                (string) $data['cron']['summary'] . ' ' . __('Everything below was measured, but nothing scheduled — scans, cleanups, this report — is happening on time until a server cron calls wp-cron.php.', 'forge12-security'),
+                'critical'
+            );
+        }
+
+        if ((int) ($t['total'] ?? 0) === 0) {
+            $body .= MailLayout::paragraph(__('Nothing happened this week that was worth recording. That is the result you want.', 'forge12-security'));
+        }
+
+        $body .= MailLayout::tiles([
+            __('Requests blocked', 'forge12-security') => (int) ($t['blocked'] ?? 0),
+            __('Failed logins', 'forge12-security')    => (int) ($t['logins_failed'] ?? 0),
+            __('Malware found', 'forge12-security')    => (int) ($t['malware'] ?? 0),
+            __('Files changed', 'forge12-security')    => (int) ($t['files_changed'] ?? 0),
         ]);
 
-        $ip_rows = '';
-        $unresolved = 0;
+        // Top addresses. The country column is there only where something records one.
+        $has_country = [] !== array_filter(array_column($data['addresses'], 'country'));
 
-        foreach ($data['top_ips'] as $row) {
-            $address = $this->readable_ip((string) ($row['sample'] ?? ''));
+        if ([] !== $data['addresses']) {
+            $rows = [];
 
-            if (null === $address) {
-                $unresolved++;
-                continue;
+            foreach ($data['addresses'] as $r) {
+                $row = [$r['address']];
+
+                if ($has_country) {
+                    $row[] = '' !== $r['country'] ? ReportData::country_name($r['country']) : '-';
+                }
+
+                $row[] = (string) $r['count'];
+                $rows[] = $row;
             }
 
-            $ip_rows .= '<tr>'
-                . '<td style="padding:6px 8px;border-bottom:1px solid #eee;font-family:monospace;">' . esc_html($address) . '</td>'
-                . '<td style="padding:6px 8px;border-bottom:1px solid #eee;text-align:right;">' . esc_html((string) $row['count']) . '</td>'
-                . '</tr>';
+            $head  = $has_country
+                ? [__('Address', 'forge12-security'), __('Country', 'forge12-security'), __('Blocked', 'forge12-security')]
+                : [__('Address', 'forge12-security'), __('Blocked', 'forge12-security')];
+            $align = $has_country ? ['left', 'left', 'right'] : ['left', 'right'];
+
+            $body .= MailLayout::heading(__('Top 10 addresses turned away', 'forge12-security'))
+                . MailLayout::table($head, $rows, $align, [true]);
         }
 
-        $ip_block = '';
-        if ('' !== $ip_rows) {
-            $ip_block = '<h2 style="font-size:16px;color:#1d2327;margin:24px 0 8px;">'
-                . esc_html__('Addresses blocked most often', 'forge12-security') . '</h2>'
-                . '<table style="width:100%;border-collapse:collapse;font-size:14px;">' . $ip_rows . '</table>';
-        }
-
-        if ($unresolved > 0) {
-            $ip_block .= '<p style="color:#a7aaad;font-size:13px;">'
-                . esc_html(sprintf(
+        if ((int) $data['hidden'] > 0) {
+            $body .= MailLayout::paragraph(
+                sprintf(
                     /* translators: %d: number of addresses that cannot be shown */
                     _n(
                         '%d further address is counted but cannot be shown: this site stores addresses hashed, which cannot be reversed.',
                         '%d further addresses are counted but cannot be shown: this site stores addresses hashed, which cannot be reversed.',
-                        $unresolved,
+                        (int) $data['hidden'],
                         'forge12-security'
                     ),
-                    $unresolved
-                ))
-                . '</p>';
+                    (int) $data['hidden']
+                ),
+                true
+            );
+        }
+
+        if ([] !== $data['countries']) {
+            $rows = [];
+
+            foreach ($data['countries'] as $r) {
+                $rows[] = [ReportData::country_name($r['country']), (string) $r['addresses'], (string) $r['count']];
+            }
+
+            $body .= MailLayout::heading(__('Top 10 countries turned away', 'forge12-security'))
+                . MailLayout::table([__('Country', 'forge12-security'), __('Addresses', 'forge12-security'), __('Blocked', 'forge12-security')], $rows, ['left', 'right', 'right']);
+        }
+
+        if ([] !== $data['logins']['rows']) {
+            $rows = [];
+
+            foreach ($data['logins']['rows'] as $r) {
+                $rows[] = [$r['name'], (string) $r['attempts'], $r['exists'] ? __('Yes', 'forge12-security') : __('No', 'forge12-security')];
+            }
+
+            $body .= MailLayout::heading(__('Top 10 failed sign-ins', 'forge12-security'))
+                . MailLayout::table([__('User name', 'forge12-security'), __('Attempts', 'forge12-security'), __('Existing user', 'forge12-security')], $rows, ['left', 'right', 'left']);
+        }
+
+        if ([] !== $data['reasons']) {
+            $rows = [];
+
+            foreach ($data['reasons'] as $r) {
+                $rows[] = [$r['reason'], (string) $r['count']];
+            }
+
+            $body .= MailLayout::heading(__('Top 10 attacks turned away', 'forge12-security'))
+                . MailLayout::table([__('Kind', 'forge12-security'), __('Blocked', 'forge12-security')], $rows, ['left', 'right']);
+        }
+
+        if ([] !== $data['recent']) {
+            $rows = [];
+
+            foreach ($data['recent'] as $r) {
+                $who    = '' !== $r['address'] ? $r['address'] : '-';
+                $who   .= '' !== $r['country'] ? ' (' . ReportData::country_name($r['country']) . ')' : '';
+                $rows[] = [ReportData::local_time($r['at']), $who, $r['reason']];
+            }
+
+            $body .= MailLayout::heading(__('Recent attacks turned away', 'forge12-security'))
+                . MailLayout::table([__('Time', 'forge12-security'), __('Address', 'forge12-security'), __('Reason', 'forge12-security')], $rows);
+
+            $more = max(0, (int) ($t['blocked'] ?? 0) - array_sum(array_column($data['recent'], 'weight')));
+
+            if ($more > 0) {
+                $body .= MailLayout::paragraph(
+                    /* translators: %d: number of further attacks */
+                    sprintf(_n('and %d further attack', 'and %d further attacks', $more, 'forge12-security'), $more),
+                    true
+                );
+            }
+        }
+
+        if ([] !== $data['files']['rows']) {
+            $rows = [];
+
+            foreach ($data['files']['rows'] as $r) {
+                $rows[] = [ReportData::local_time($r['at']), $r['file']];
+            }
+
+            $body .= MailLayout::heading(__('Recently changed files', 'forge12-security'))
+                . MailLayout::table([__('Changed', 'forge12-security'), __('File', 'forge12-security')], $rows, [], [false, true]);
+
+            if ((int) $data['files']['more'] > 0) {
+                $body .= MailLayout::paragraph(
+                    /* translators: %d: number of further files */
+                    sprintf(_n('and %d further file', 'and %d further files', (int) $data['files']['more'], 'forge12-security'), (int) $data['files']['more']),
+                    true
+                );
+            }
+
+            $body .= MailLayout::paragraph(__('This list can contain updates of WordPress, plugins and themes, error logs, cache files and other ordinary changes.', 'forge12-security'), true);
+        }
+
+        if ([] !== $data['updates']) {
+            $rows = [];
+
+            foreach ($data['updates'] as $u) {
+                $rows[] = [
+                    'theme' === $u['kind'] ? __('Theme', 'forge12-security') : __('Plugin', 'forge12-security'),
+                    $u['name'],
+                    $u['version'],
+                ];
+            }
+
+            $body .= MailLayout::heading(__('Updates waiting', 'forge12-security'))
+                . MailLayout::table([__('Kind', 'forge12-security'), __('Name', 'forge12-security'), __('New version', 'forge12-security')], $rows);
         }
 
         /**
@@ -456,70 +536,17 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
          * @param array  $data     The figures this report was built from.
          * @since 3.3.15
          */
-        $extra = (string) apply_filters('forge12_security/report/sections', '', $data);
+        $body .= (string) apply_filters('forge12_security/report/sections', '', $data);
 
-        $cron_block = '';
+        $body .= MailLayout::button(admin_url('admin.php?page=f12-security'), __('Open the dashboard', 'forge12-security'));
 
-        if ('critical' === ($data['cron']['state'] ?? '')) {
-            $cron_block = '<div style="background:#fcf0f1;border-left:4px solid #d63638;padding:12px 16px;margin:0 0 20px;">'
-                . '<div style="font-weight:700;color:#8a2424;font-size:14px;">' . esc_html__('Scheduled work is not running on this site', 'forge12-security') . '</div>'
-                . '<p style="margin:6px 0 0;color:#50575e;font-size:13px;">' . esc_html((string) $data['cron']['summary']) . '</p>'
-                . '<p style="margin:6px 0 0;color:#50575e;font-size:13px;">'
-                . esc_html__('Everything below was measured, but nothing scheduled — scans, cleanups, this report — is happening on time until a server cron calls wp-cron.php.', 'forge12-security')
-                . '</p></div>';
-        }
-
-        $quiet = '';
-        if ((int) ($t['total'] ?? 0) === 0) {
-            $quiet = '<p style="color:#50575e;">'
-                . esc_html__('Nothing happened this week that was worth recording. That is the result you want.', 'forge12-security')
-                . '</p>';
-        }
-
-        $brand = $this->branding();
-
-        $logo_block = '' === $brand['logo_url']
-            ? ''
-            : '<img src="' . esc_url($brand['logo_url']) . '" alt="' . esc_attr($brand['name'])
-                . '" style="max-height:40px;max-width:220px;display:block;margin:0 0 8px;">';
-
-        return '<!DOCTYPE html><html><head><meta charset="UTF-8"></head>'
-            . '<body style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#f0f2f5;padding:20px;">'
-            . '<div style="max-width:680px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.08);">'
-            . '<div style="background:#1e3a5f;padding:20px 24px;color:#fff;">'
-            . $logo_block
-            . '<div style="font-size:13px;opacity:.85;">' . esc_html($brand['name']) . '</div>'
-            . '<h1 style="margin:4px 0 0;font-size:20px;">' . esc_html__('Weekly report', 'forge12-security') . '</h1>'
-            . '<p style="margin:6px 0 0;opacity:.85;font-size:13px;">'
-            . esc_html($host) . ' &mdash; ' . esc_html($data['from']) . ' ' . esc_html__('to', 'forge12-security') . ' ' . esc_html($data['to'])
-            . '</p></div>'
-            . '<div style="padding:24px;">' . $cron_block . $quiet . $tiles . $ip_block . $extra
-            . '<div style="margin-top:24px;text-align:center;">'
-            . '<a href="' . esc_url(admin_url('admin.php?page=f12-security')) . '" style="display:inline-block;background:#2271b1;color:#fff;padding:10px 24px;border-radius:4px;text-decoration:none;font-weight:600;">'
-            . esc_html__('Open the dashboard', 'forge12-security') . '</a></div></div>'
-            . '<div style="padding:16px 24px;text-align:center;color:#a7aaad;font-size:12px;border-top:1px solid #f0f0f0;">'
-            . esc_html($brand['footer']) . '<br>'
-            . '<a href="' . esc_url(AlertRecipients::unsubscribe_url($recipient)) . '" style="color:#a7aaad;">'
-            . esc_html__('No longer responsible for this site? Stop receiving these reports.', 'forge12-security')
-            . '</a></div></div></body></html>';
-    }
-
-    /**
-     * @param array<string,int> $figures Label => value.
-     * @return string
-     * @since  3.3.15
-     */
-    private function tiles(array $figures): string
-    {
-        $cells = '';
-
-        foreach ($figures as $label => $value) {
-            $cells .= '<td style="padding:12px;text-align:center;background:#f6f7f7;border-radius:6px;">'
-                . '<div style="font-size:26px;font-weight:700;color:#1e3a5f;">' . esc_html((string) $value) . '</div>'
-                . '<div style="font-size:12px;color:#646970;margin-top:2px;">' . esc_html($label) . '</div>'
-                . '</td><td style="width:8px;"></td>';
-        }
-
-        return '<table style="width:100%;border-collapse:separate;"><tr>' . $cells . '</tr></table>';
+        return MailLayout::page(
+            $brand,
+            __('Weekly report', 'forge12-security'),
+            $host . ' — ' . $data['from'] . ' ' . __('to', 'forge12-security') . ' ' . $data['to'],
+            $body,
+            AlertRecipients::unsubscribe_url($recipient),
+            __('No longer responsible for this site? Stop receiving these reports.', 'forge12-security')
+        );
     }
 }

@@ -541,6 +541,9 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         $ip_data = $anonymizer ? $anonymizer->process_ip($ip) : [];
 
+        // Same announcement as block_ip(): the address in the clear, once, for a keyed copy the caller must not store.
+        do_action('forge12_security/ip_block/added', $ip, 'manual', 0);
+
         $model = new Model_IPBlock($app, [
             'ip_hash'      => $ip_data['hash'] ?? hash_hmac('sha256', $ip, wp_salt('auth')),
             'ip_encrypted' => $ip_data['encrypted'] ?? '',

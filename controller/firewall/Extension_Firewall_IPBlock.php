@@ -232,6 +232,22 @@ class Extension_Firewall_IPBlock extends BaseControllerComponent
             $expires_at = gmdate('Y-m-d H:i:s', time() + $duration);
         }
 
+        /**
+         * An address is about to be put on the block list.
+         *
+         * Fired with the address in the clear, because that is the only moment
+         * an add-on that keeps its own keyed fingerprint of it (the loader of
+         * Extended Protection runs before WordPress and cannot use the stored
+         * one) can compute that fingerprint. Nothing may store the address.
+         *
+         * @since 3.10.2
+         *
+         * @param string $ip       The address.
+         * @param string $type     Block type.
+         * @param int    $duration Seconds, 0 for permanent.
+         */
+        do_action('forge12_security/ip_block/added', $ip, $type, $duration);
+
         $model = new Model_IPBlock($app, [
             'ip_hash'      => $ip_data['hash'],
             'ip_encrypted' => $ip_data['encrypted'],
