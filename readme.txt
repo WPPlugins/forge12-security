@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.10.0
+Stable tag: 3.10.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,11 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.10.1 =
+Addresses that the request limit, the sign-in lockout and the decoy URLs blocked before 3.10.0 are let through again.
+
+* The update removes the blocks that those parts had written to the block list and no longer enforces them. Until now such an entry went on refusing the visitor for up to a day after the update that stopped creating them. Addresses you blocked yourself stay.
+
 = 3.10.0 =
 A visitor is asked to prove a short check instead of being shut out.
 
@@ -286,16 +291,10 @@ A visitor whose bot claim turns out to be false no longer gets the address block
 * The challenge is shown for page views only. A form post, an AJAX call or a request for a file goes through and is recorded.
 * The setting is now called "Challenge claims that were proven false". Its key and its default are unchanged. Blocks of this kind that already exist stay on the list until they run out, and can be removed on the IP blocks page.
 
-= 3.9.11 =
-You can now say "that is a false alarm" about a finding in a file, separately from ignoring it.
-
-* A new action on a finding in a file, "False alarm", ignores the file and records that the rule that flagged it was wrong here. Plain "Ignore" stays as it was and says nothing about the rule. Files ignored before this version count as ignored only.
-* For each finding in a file the scanner now also works out the SHA-256 checksum, but only when an add-on asks for it, never while a page is shown and not for files above 5 MB. The MD5 checksum is unchanged. Nothing is sent by this plugin.
-* The scanner keeps the severity and the signature set next to the rule that matched.
-* Behind a proxy that was never entered in the settings, the address the plugin sees is the proxy's. The visitor fingerprint for the SilentShield list is no longer made from it, so the list cannot turn everybody behind that proxy into one visitor. Cloudflare and proxies you entered are unaffected.
-* A script with a name that only malware uses (a hidden .ht*.appconfig.php file anywhere, it-api.php or wp-itapi.php in the installation root, wp-admin or wp-includes) is now reported as malware at critical severity and put on the block list, instead of as an unpublished file.
-
 == Upgrade Notice ==
+
+= 3.10.1 =
+Visitors that earlier versions blocked automatically are let through again; blocks you set yourself stay.
 
 = 3.10.0 =
 No address is blocked by the request limit, a decoy URL, a false bot claim or a sign-in lockout any more. Visitors are asked for a short check instead.

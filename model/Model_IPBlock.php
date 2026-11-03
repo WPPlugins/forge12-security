@@ -20,6 +20,20 @@ use Forge12\Security\Core\BaseModel;
  */
 class Model_IPBlock extends BaseModel
 {
+    /**
+     * Block types that firewall parts used to write by themselves.
+     *
+     * Up to 3.9.13 the request limit, the 404 limit, the sign-in lockout and the
+     * decoy URLs put an address on the block list for minutes or a day. Nothing
+     * does since 3.10.0: they ask for the check instead. What is left of those
+     * rows is not an operator's decision, and it is neither enforced nor handed
+     * to the loader. 'manual' and any type an add-on chooses are not in this list.
+     *
+     * @var string[]
+     * @since 3.10.1
+     */
+    public const AUTOMATIC_TYPES = ['rate_limit', 'rate_limit_404', 'rate_limit_404_asset', 'brute_force', 'waf', '404_rate_limit'];
+
     protected string $ip_hash = '';
     protected string $ip_encrypted = '';
     protected string $block_type = 'manual';
@@ -116,6 +130,23 @@ class Model_IPBlock extends BaseModel
         );
 
         return !empty($result);
+    }
+
+    /**
+     * Remove the rows of the types in AUTOMATIC_TYPES, expired or not.
+     *
+     * @return int The number of rows deleted.
+     * @since  3.10.1
+     */
+    public static function delete_automatic(): int
+    {
+        global $wpdb;
+
+        $table  = $wpdb->prefix . 'f12sec_ip_blocks';
+        $marks  = implode(', ', array_fill(0, count(self::AUTOMATIC_TYPES), '%s'));
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is built from the prefix and the placeholders are generated above.
+        return (int) $wpdb->query($wpdb->prepare("DELETE FROM {$table} WHERE block_type IN ({$marks})", ...self::AUTOMATIC_TYPES));
     }
 
     /**

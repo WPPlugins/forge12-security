@@ -6,6 +6,11 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.10.1 =
+Addresses that the request limit, the sign-in lockout and the decoy URLs blocked before 3.10.0 are let through again.
+
+* The update removes the blocks that those parts had written to the block list and no longer enforces them. Until now such an entry went on refusing the visitor for up to a day after the update that stopped creating them. Addresses you blocked yourself stay.
+
 = 3.10.0 =
 A visitor is asked to prove a short check instead of being shut out.
 

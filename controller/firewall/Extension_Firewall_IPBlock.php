@@ -111,6 +111,11 @@ class Extension_Firewall_IPBlock extends BaseControllerComponent
             $blocked_items = $model->get_all(10000);
             $cached_blocks = [];
             foreach ($blocked_items as $item) {
+                // What the request limit, the lockout and the decoy URLs wrote before 3.10.0 is no decision of the operator.
+                if (in_array($item->get_property_value('block_type'), Model_IPBlock::AUTOMATIC_TYPES, true)) {
+                    continue;
+                }
+
                 $cached_blocks[$item->get_property_value('ip_hash')] = [
                     'expires_at' => $item->get_property_value('expires_at'),
                     'reason'     => $item->get_property_value('reason'),

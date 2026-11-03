@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.10.0
+ * Version:           3.10.1
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.10.0');
+define('F12_SECURITY_VERSION', '3.10.1');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -329,7 +329,34 @@ class Forge12_Security extends BaseApp
             // timestamps to decide where to carry on.
             self::shift_scanner_timestamps_to_utc();
 
+            // Blocks the request limit, the lockout and the decoy URLs wrote before 3.10.0.
+            if (version_compare($installed_version, '3.10.1', '<')) {
+                self::drop_automatic_ip_blocks();
+            }
+
             update_option('f12_security_version', F12_SECURITY_VERSION);
+        }
+    }
+
+    /**
+     * Remove the automatic rows from the block list.
+     *
+     * They would otherwise go on refusing visitors for up to a day after the
+     * update that stopped writing them, and the loader of Extended Protection
+     * would carry them along.
+     *
+     * @return void
+     * @since  3.10.1
+     */
+    private static function drop_automatic_ip_blocks(): void
+    {
+        $deleted = Model_IPBlock::delete_automatic();
+
+        wp_cache_delete('f12sec_ip_blocks', 'forge12-security');
+
+        if ($deleted > 0) {
+            // Whoever keeps a copy of the block list (the loader) rewrites it.
+            do_action('forge12_security/firewall_data_changed');
         }
     }
 
