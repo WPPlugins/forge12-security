@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.3
+Stable tag: 3.11.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -259,6 +259,18 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.4 =
+Fewer false alarms: critical is kept for confirmed malware, and you choose how much is reported.
+
+* New: "Report level" under Settings. "Recommended" (the default) keeps critical for confirmed malware, reports files that only look unusual as high, and a changed file with nothing to compare it against as medium. "Everything" reports every finding as before, with nothing left out.
+* Fixed: files that a hosting provider puts in the site root (it-api.php, wp-itapi.php and hidden .ht*.appconfig.php files) and the firewall loader of Wordfence are no longer reported as malware or put on the block list.
+* Fixed: cache and data files that well-known plugins write by design (Borlabs Cookie, WPML, Matomo, MailPoet, Smush, WP Staging, WP Super Cache and others) are no longer reported as executable code in a data folder. They are only expected while the plugin is installed, and the malware scan still reads them.
+* Fixed: after a plugin update, the check compared the new files with the checksums of the version that had just been replaced and reported files that did not match. It now reads the version from the plugin file.
+* Fixed: a path under "Excluded paths" is now respected by File Guard as well. It does not apply to uploads and wp-includes.
+* Fixed: a changed readme.txt, translation or image of this plugin is no longer reported as a modified plugin file.
+* Fixed: files of plugins and themes that an update made outside WordPress had replaced were reported as changed on every scan. They are now recorded again once, when no malware signature is found in them, and the log says which folders and how many files.
+* Fixed: a visitor matched by a network list entry no longer has any part of the visitor hash written to the event log. The log names only the reason.
+
 = 3.11.3 =
 Limiting sessions no longer ends the session you just opened; the weekly report and the attack alert can be sent as a test.
 
@@ -284,12 +296,11 @@ A new weekly report, a warning while an attack is going on, and the groundwork f
 * The log now keeps the network part of an address (for example 203.0.113.0/24) beside refused requests and failed sign-ins, so the reports can say where an attack came from on a site that stores addresses only as hashes. It can be switched off under Settings, GDPR / Privacy, and the privacy page lists it.
 * Adding an address to the block list or the trusted list is announced to add-ons. Nothing changes without Forge12 Security Pro 3.10.0.
 
-= 3.10.1 =
-Addresses that the request limit, the sign-in lockout and the decoy URLs blocked before 3.10.0 are let through again.
-
-* The update removes the blocks that those parts had written to the block list and no longer enforces them. Until now such an entry went on refusing the visitor for up to a day after the update that stopped creating them. Addresses you blocked yourself stay.
 
 == Upgrade Notice ==
+
+= 3.11.4 =
+Fewer false alarms: critical stays for confirmed malware, and you choose how much is reported under Settings. Also fixes a wrong update check and a one-time clean-up of old file changes.
 
 = 3.11.3 =
 Fixes a login problem when "Limit sessions" is switched on, and adds test buttons for the report and the attack alert.

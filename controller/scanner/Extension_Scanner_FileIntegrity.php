@@ -11,7 +11,9 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\KnownArtifacts;
 use Forge12\Security\Core\KnownBadFiles;
+use Forge12\Security\Core\ReportLevel;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\ScanExclusions;
 use Forge12\Security\Forge12_Security;
@@ -2081,7 +2083,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $relative = ltrim(str_replace('\\', '/', $relative), '/');
 
         return false === strpos($relative, '/')
-            && in_array(strtolower($relative), array_map('strtolower', self::ROOT_STRANGERS_ALLOWED), true);
+            && (in_array(strtolower($relative), array_map('strtolower', self::ROOT_STRANGERS_ALLOWED), true)
+                || (ReportLevel::skips_known_artifacts() && KnownArtifacts::is_hosting_root_file($relative)));
     }
 
     /**
@@ -2161,6 +2164,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             }
 
             if (in_array(strtolower($entry), array_map('strtolower', self::ROOT_STRANGERS_ALLOWED), true)) {
+                continue;
+            }
+
+            // A script the hosting provider or a firewall plugin put in the root.
+            if (ReportLevel::skips_known_artifacts() && KnownArtifacts::is_hosting_root_file($entry)) {
                 continue;
             }
 
@@ -2255,7 +2263,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         __('An executable file that WordPress never published was found in its core directories: %s', 'forge12-security'),
                         $relative_path
                     ),
-                    'critical',
+                    // A suspicion, not a verdict: nothing here says what the file does.
+                    // Critical is kept for what a signature has confirmed, unless the
+                    // operator chose to see everything as it was before 3.11.4.
+                    ReportLevel::severity('high', 'critical'),
                     ['file' => $relative_path, 'package' => 'wordpress-core']
                 );
             }
@@ -2409,6 +2420,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             if (0 === strpos($absolute . '/', $prefix) || 0 === strpos($absolute, $prefix)) {
                 return true;
             }
+        }
+
+        // What a well-known plugin writes here by design, and only while that
+        // plugin is installed. It is a statement about where the file may sit;
+        // the malware scan still reads it like any other.
+        if (ReportLevel::skips_known_artifacts() && KnownArtifacts::is_plugin_artifact(PathMap::to_relative($absolute))) {
+            return true;
         }
 
         return self::is_inert_php($absolute) || self::is_guard_stub_php($absolute);
@@ -3022,7 +3040,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 __('An executable file was found where only data belongs: %s. Nothing publishes a list of what a media directory should contain, so the location is the finding — whatever the file turns out to do.', 'forge12-security'),
                 $relative_path
             ),
-            'critical',
+            // The place is the finding, and a place is a suspicion; see the core-file rule above.
+            ReportLevel::severity('high', 'critical'),
             ['file' => $relative_path, 'group' => $group]
         );
 
@@ -3477,7 +3496,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $relative_path,
                     $display_name
                 ),
-                'critical',
+                // Suspicion until a signature says otherwise.
+                ReportLevel::severity('high', 'critical'),
                 ['file' => $relative_path, 'package' => $relative_base]
             );
         }
@@ -4586,7 +4606,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $file
             );
             $this->add_log($message, 'warning');
-            do_action('forge12_security/log', 'unpublished_file_modified', $message, 'high', ['file' => $file]);
+            // Nothing to compare against is not a statement about the file; the
+            // malware scan reads the same file independently and has its own severity.
+            do_action('forge12_security/log', 'unpublished_file_modified', $message, ReportLevel::severity('medium', 'high'), ['file' => $file]);
         }
 
         $hidden = (int) $changed['total'] - count($changed['files']);

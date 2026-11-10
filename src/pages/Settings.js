@@ -121,6 +121,22 @@ const Settings = () => {
                 </div>
 
                 <div className="f12-form-group">
+                    <label>{__('Report level', 'forge12-security')}</label>
+                    <select
+                        value={localSettings.report_level === 'all' ? 'all' : 'recommended'}
+                        onChange={(e) => handleChange('report_level', e.target.value)}
+                    >
+                        <option value="recommended">{__('Recommended', 'forge12-security')}</option>
+                        <option value="all">{__('Everything', 'forge12-security')}</option>
+                    </select>
+                    <small>
+                        {localSettings.report_level === 'all'
+                            ? __('Every finding is reported as before: unusual files count as critical and nothing is left out. Malware signatures are reported at every level.', 'forge12-security')
+                            : __('Critical is kept for confirmed malware. Files that only look unusual are reported as high, and files a hosting provider or a well-known plugin puts there by design are left out. Malware signatures are reported at every level.', 'forge12-security')}
+                    </small>
+                </div>
+
+                <div className="f12-form-group">
                     <label>{__('Send emails for', 'forge12-security')}</label>
                     <select
                         value={localSettings.notification_min_severity === 'critical' ? 'critical' : 'high'}

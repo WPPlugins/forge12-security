@@ -11,7 +11,9 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\KnownArtifacts;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\ReportLevel;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_FileChecksum;
 
@@ -1166,6 +1168,43 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
     }
 
     /**
+     * Is this the firewall loader that Wordfence put in the installation root?
+     *
+     * Wordfence's extended protection runs ahead of WordPress through the same
+     * directive this audit is suspicious of. Three things have to hold: the
+     * name is the one Wordfence writes, the file sits directly in the WordPress
+     * root, and the plugin that writes it is installed. The same directive
+     * aimed at any other file, or at that name once Wordfence is gone, is still
+     * reported as before.
+     *
+     * @param string $path The value of auto_prepend_file.
+     * @return bool
+     * @since  3.11.4
+     */
+    private static function is_wordfence_loader(string $path): bool
+    {
+        if (!ReportLevel::skips_known_artifacts()) {
+            return false;
+        }
+
+        $path = wp_normalize_path($path);
+
+        if ('wordfence-waf.php' !== strtolower(basename($path))) {
+            return false;
+        }
+
+        if (!is_file($path) || !KnownArtifacts::folder_installed('wordfence')) {
+            return false;
+        }
+
+        $real = realpath($path);
+        $root = realpath(PathMap::abspath());
+
+        return false !== $real && false !== $root
+            && wp_normalize_path(dirname($real)) === wp_normalize_path($root);
+    }
+
+    /**
      * Directives in a PHP configuration file that cause code to be loaded.
      *
      * Narrow on purpose. Upload limits, memory and opcache settings are what
@@ -1185,7 +1224,9 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
             foreach ($matches as $match) {
                 $value = trim($match[2], "\"'; \t");
 
-                if ('' !== $value && 'none' !== strtolower($value) && !('auto_prepend_file' === strtolower($match[1]) && self::is_own_loader($value))) {
+                $is_prepend = 'auto_prepend_file' === strtolower($match[1]);
+
+                if ('' !== $value && 'none' !== strtolower($value) && !($is_prepend && (self::is_own_loader($value) || self::is_wordfence_loader($value)))) {
                     $found[] = $match[1] . '=' . $value;
                 }
             }

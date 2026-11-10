@@ -186,14 +186,14 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         $decision = SilentShield_Gate::decide($entry, $mode, $this->can_challenge());
 
         if ('none' === $decision['action'] && null === $decision['would']) {
-            return $this->pass('no_entry', $fp);
+            return $this->pass('no_entry', 'network' === $source ? '' : $fp);
         }
 
         // Asked only now, for a request that is on the list: proving a crawler
         // can cost a reverse DNS lookup, and that is not a price every request
         // claiming to be Googlebot should pay at this point of the load.
         if ($this->is_verified_crawler()) {
-            return $this->pass('exempt_verified_bot', $fp);
+            return $this->pass('exempt_verified_bot', 'network' === $source ? '' : $fp);
         }
 
         $verdict = [
@@ -201,7 +201,8 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
             'would'      => $decision['would'],
             'reason'     => 'network' === $source ? 'network_entry' : 'feed_entry',
             'source'     => $source,
-            'fp'         => substr($fp, 0, 12),
+            // The network's hash is never written down, not even shortened: the log row names the reason only.
+            'fp'         => 'network' === $source ? '' : substr($fp, 0, 12),
             'level'      => (string) $entry['level'],
             'conf'       => (string) $entry['conf'],
             'downgraded' => false,
@@ -227,7 +228,7 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         }
 
         if (SilentShield_Challenge::has_valid_cookie()) {
-            return $this->pass('exempt_challenge_cookie', $fp);
+            return $this->pass('exempt_challenge_cookie', 'network' === $source ? '' : $fp);
         }
 
         // The challenge form posts back to the page it was shown on. Answered

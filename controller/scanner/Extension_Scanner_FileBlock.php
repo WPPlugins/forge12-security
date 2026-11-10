@@ -12,7 +12,9 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
+use Forge12\Security\Core\KnownArtifacts;
 use Forge12\Security\Core\KnownBadFiles;
+use Forge12\Security\Core\ReportLevel;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\ScanExclusions;
@@ -239,7 +241,9 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                 $relative,
                 $reason
             ),
-            'critical',
+            // The block is the plugin's answer to a finding that has its own
+            // severity; counting it as critical again made one suspicion two.
+            ReportLevel::severity('high', 'critical'),
             [
                 'file'   => $relative,
                 'reason' => $reason,
@@ -709,7 +713,7 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                     __('The hourly check found an executable file that does not belong here: %s', 'forge12-security'),
                     $relative
                 ),
-                'critical',
+                ReportLevel::severity('high', 'critical'),
                 [
                     'file'   => $relative,
                     'source' => 'root_watch',
@@ -747,6 +751,12 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
             }
 
             if (in_array(strtolower($entry), $known, true)) {
+                continue;
+            }
+
+            // A provider's script: never offered for the block list, which would
+            // switch off something the hosting itself relies on.
+            if (ReportLevel::skips_known_artifacts() && KnownArtifacts::is_hosting_root_file($entry)) {
                 continue;
             }
 

@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.11.3
+ * Version:           3.11.4
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.11.3');
+define('F12_SECURITY_VERSION', '3.11.4');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -49,6 +49,8 @@ add_action('f12sec_vault_migrate', [\Forge12\Security\Core\FileVault::class, 'mi
 require_once F12_SECURITY_DIR . 'core/FilesystemHelper.php';
 require_once F12_SECURITY_DIR . 'core/PathMap.php';
 require_once F12_SECURITY_DIR . 'core/KnownBadFiles.php';
+require_once F12_SECURITY_DIR . 'core/KnownArtifacts.php';
+require_once F12_SECURITY_DIR . 'core/ReportLevel.php';
 require_once F12_SECURITY_DIR . 'core/PrependCleanup.php';
 require_once F12_SECURITY_DIR . 'core/ProPresence.php';
 require_once F12_SECURITY_DIR . 'core/RequestInput.php';
@@ -1256,6 +1258,12 @@ class Forge12_Security extends BaseApp
             'live_traffic_mode'         => 'security',
             'live_traffic_retention'    => 24,
             'live_traffic_city_lookup'  => false,
+
+            // How much the scanner reports: 'recommended' keeps critical for
+            // confirmed malware and leaves out files a hosting provider or a
+            // known plugin puts somewhere by design; 'all' reports everything
+            // as it was before 3.11.4. See Core\ReportLevel.
+            'report_level'                  => 'recommended',
 
             // Notifications
             'notification_email'            => '',

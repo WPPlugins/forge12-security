@@ -458,9 +458,29 @@ class Extension_Scanner_UpdateGuard extends BaseControllerComponent
         }
 
         foreach (get_plugins() as $file => $meta) {
-            if ($this->slug_of($file) === $slug) {
-                return (string) ($meta['Version'] ?? '');
+            if ($this->slug_of($file) !== $slug) {
+                continue;
             }
+
+            // The header of the file that is on disk now. get_plugins() is a
+            // list kept from before, and right after an update it can still
+            // describe the release that was just replaced. The check then
+            // fetched the old release's manifest and compared the new files
+            // with it: Contact Form 7 6.2.4.1 against 6.2.3 came to 31
+            // "mismatches" — 19 files that changed and 12 that were new —
+            // on six installations, with every file exactly as published.
+            $path = PathMap::plugins_dir() . '/' . $file;
+
+            if (is_file($path)) {
+                clearstatcache(true, $path);
+                $header = get_file_data($path, ['Version' => 'Version']);
+
+                if (!empty($header['Version'])) {
+                    return (string) $header['Version'];
+                }
+            }
+
+            return (string) ($meta['Version'] ?? '');
         }
 
         return '';

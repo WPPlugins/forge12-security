@@ -15,6 +15,7 @@ use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_FileChecksum;
 use Forge12\Security\Model\Model_FileInventory;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\ReportLevel;
 
 /**
  * Checks files against a hash somebody already wrote down for them.
@@ -66,6 +67,17 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
     public const UPDATED_OPTION = 'f12_security_known_plugins_updated';
 
     /**
+     * Option holding the one-time re-recording of files changed before updates were tracked.
+     *
+     * An array with `state` ('pending' while the window is open, 'done' after),
+     * `since` (when it opened) and `adopted` (plugin or theme folder => files).
+     */
+    public const ADOPTION_OPTION = 'f12_security_known_legacy_adoption';
+
+    /** How long the window stays open, in seconds. It closes earlier when a scan completes. */
+    private const ADOPTION_WINDOW = DAY_IN_SECONDS;
+
+    /**
      * Most mismatches to remember in one scan.
      *
      * A mass injector rewrites everything it can reach, and listing fourteen
@@ -115,6 +127,20 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
     private array $announced = [];
 
     /**
+     * Whether files that changed before updates were tracked are being taken over in this scan.
+     *
+     * @var bool
+     */
+    private ?bool $adopting = null;
+
+    /**
+     * What was taken over in this request, folder => number of files.
+     *
+     * @var array<string, int>
+     */
+    private array $adopted = [];
+
+    /**
      * Listen to the malware scan's walk.
      *
      * The comparison rides along on that walk on purpose. It has already found
@@ -128,8 +154,10 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
      */
     public function on_init(): void
     {
-        add_action('forge12_security/scanner/file_inspected', [$this, 'compare_against_inventory'], 10, 2);
+        add_action('forge12_security/scanner/file_inspected', [$this, 'compare_against_inventory'], 10, 3);
         add_action('forge12_security/scanner/scan_started', [$this, 'reset'], 10, 0);
+        add_action('forge12_security/scanner/scan_completed', [$this, 'close_adoption'], 10, 0);
+        add_action('shutdown', [$this, 'persist_adoption'], 10, 0);
     }
 
     /**
@@ -145,7 +173,209 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
         $this->published = null;
         $this->recorded = null;
         $this->announced = [];
+        $this->adopted = [];
         $this->updated = self::detect_updated_plugins();
+        $this->adopting = $this->adoption_window_is_open();
+    }
+
+    /**
+     * Whether this scan takes over files that changed before updates were tracked.
+     *
+     * Until 3.9.10 a plugin that a remote tool updated never passed the hook that
+     * records its files again, and nothing noticed the new version. Every such
+     * installation kept a recorded hash for files the plugin had since replaced,
+     * and reported them as changed, scan after scan, for as long as the plugin
+     * stayed. From 3.9.10 an update is recognised by its version, which cannot
+     * help for one that happened before the version was first written down.
+     *
+     * So, once, on an installation that already has an inventory, the files that
+     * differ from it are taken over as they are — provided the malware scan
+     * found nothing in them, they are in a plugin or a theme, and the operator
+     * has not asked for everything. It is the same trust a first scan places in
+     * what is on disk, extended once to what was already recorded. The window
+     * closes when a scan completes or after a day, and what was taken over is
+     * written to the log with the folder it belongs to.
+     *
+     * An installation with no inventory yet has nothing to take over, so the
+     * window is closed at once: a change a day after the first scan must still
+     * be reported as one.
+     *
+     * @return bool
+     * @since  3.11.4
+     */
+    private function adoption_window_is_open(): bool
+    {
+        if (ReportLevel::is_all()) {
+            return false;
+        }
+
+        $state = get_option(self::ADOPTION_OPTION, null);
+
+        if (null === $state) {
+            $inventory = $this->Controller->get_extension('inventory');
+
+            if (!($inventory instanceof Extension_Scanner_Inventory) || !$inventory->is_ready()) {
+                update_option(self::ADOPTION_OPTION, ['state' => 'done', 'since' => time(), 'adopted' => []], false);
+
+                return false;
+            }
+
+            update_option(self::ADOPTION_OPTION, ['state' => 'pending', 'since' => time(), 'adopted' => []], false);
+
+            return true;
+        }
+
+        if (!is_array($state) || 'pending' !== ($state['state'] ?? '')) {
+            return false;
+        }
+
+        if ((time() - (int) ($state['since'] ?? 0)) >= self::ADOPTION_WINDOW) {
+            $this->finish_adoption($state);
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Whether files are being taken over now, in this request.
+     *
+     * A scan resumed in a new request has no memory of the one that started it,
+     * so the answer is read from the stored state instead of from reset().
+     *
+     * @return bool
+     * @since  3.11.4
+     */
+    private function is_adopting(): bool
+    {
+        if (null === $this->adopting) {
+            $state = get_option(self::ADOPTION_OPTION, null);
+
+            $this->adopting = !ReportLevel::is_all()
+                && is_array($state)
+                && 'pending' === ($state['state'] ?? '')
+                && (time() - (int) ($state['since'] ?? 0)) < self::ADOPTION_WINDOW;
+        }
+
+        return $this->adopting;
+    }
+
+    /**
+     * Whether a path is in a plugin or a theme, and which folder.
+     *
+     * Nothing else is taken over: a must-use plugin or a drop-in runs on every
+     * request, which is exactly what File Guard watches them for.
+     *
+     * @param string $relative_path ABSPATH-relative path.
+     * @return string Folder such as "plugins/acme", or '' when the path is elsewhere.
+     * @since  3.11.4
+     */
+    private static function adoptable_folder(string $relative_path): string
+    {
+        foreach (['plugins', 'themes'] as $kind) {
+            $prefix = 'wp-content/' . $kind . '/';
+
+            if (0 === strpos($relative_path, $prefix)) {
+                $folder = (string) strtok(substr($relative_path, strlen($prefix)), '/');
+
+                return '' === $folder ? '' : $kind . '/' . $folder;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Close the window when a scan has completed, and say what was taken over.
+     *
+     * @return void
+     * @since  3.11.4
+     */
+    public function close_adoption(): void
+    {
+        $this->persist_adoption();
+
+        $state = get_option(self::ADOPTION_OPTION, null);
+
+        if (is_array($state) && 'pending' === ($state['state'] ?? '')) {
+            $this->finish_adoption($state);
+        }
+
+        $this->adopting = false;
+    }
+
+    /**
+     * Keep what this request took over, added to what earlier requests did.
+     *
+     * A scan runs across several requests and each one has its own memory.
+     *
+     * @return void
+     * @since  3.11.4
+     */
+    public function persist_adoption(): void
+    {
+        if ([] === $this->adopted) {
+            return;
+        }
+
+        $state = get_option(self::ADOPTION_OPTION, null);
+
+        if (!is_array($state) || 'pending' !== ($state['state'] ?? '')) {
+            $this->adopted = [];
+
+            return;
+        }
+
+        $total = (array) ($state['adopted'] ?? []);
+
+        foreach ($this->adopted as $folder => $count) {
+            $total[$folder] = (int) ($total[$folder] ?? 0) + $count;
+        }
+
+        $state['adopted'] = $total;
+        update_option(self::ADOPTION_OPTION, $state, false);
+        $this->adopted = [];
+    }
+
+    /**
+     * Mark the window done and write down what it covered.
+     *
+     * @param array $state The option as it was.
+     * @return void
+     * @since  3.11.4
+     */
+    private function finish_adoption(array $state): void
+    {
+        $adopted = array_filter(array_map('intval', (array) ($state['adopted'] ?? [])));
+
+        update_option(self::ADOPTION_OPTION, ['state' => 'done', 'since' => (int) ($state['since'] ?? time()), 'adopted' => $adopted], false);
+
+        if ([] === $adopted) {
+            return;
+        }
+
+        arsort($adopted);
+
+        $parts = [];
+
+        foreach (array_slice($adopted, 0, 20, true) as $folder => $count) {
+            $parts[] = $folder . ' (' . $count . ')';
+        }
+
+        do_action(
+            'forge12_security/log',
+            'inventory_rebaselined',
+            sprintf(
+                /* translators: 1: number of files, 2: number of plugins and themes, 3: list of folders with the number of files */
+                __('%1$d files in %2$d plugins and themes had changed since this installation recorded them, with nothing to compare them against. The malware scan found nothing in them, so they were recorded again as they are now: %3$s. This happens once, after updating to a version that keeps track of updates made outside WordPress.', 'forge12-security'),
+                array_sum($adopted),
+                count($adopted),
+                implode(', ', $parts)
+            ),
+            'info',
+            ['folders' => $adopted]
+        );
     }
 
     /**
@@ -244,7 +474,7 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
      * @return void
      * @since  3.3.25
      */
-    public function compare_against_inventory(string $relative_path, string $absolute_path): void
+    public function compare_against_inventory(string $relative_path, string $absolute_path, string $verdict = 'clean'): void
     {
         // A file whose author published a checksum is the integrity scan's
         // business, and it reports a mismatch there with the better evidence:
@@ -304,6 +534,19 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
                     ['plugin' => $slug, 'from' => $this->updated[$slug]['from'], 'to' => $this->updated[$slug]['to']]
                 );
             }
+
+            return;
+        }
+
+        // A change from before updates were tracked, taken over once. Only what
+        // the malware scan found nothing in: a flagged file stays reported here
+        // as well, because the two findings corroborate each other.
+        $folder = self::adoptable_folder($relative_path);
+
+        if ('' !== $folder && 'suspicious' !== $verdict && $this->is_adopting()) {
+            $this->inventory_model()->remember_one($relative_path, $current, (int) @filesize($absolute_path), 'legacy-adopt');
+            $this->recorded[$relative_path] = $current;
+            $this->adopted[$folder] = ($this->adopted[$folder] ?? 0) + 1;
 
             return;
         }
@@ -402,6 +645,15 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
                 }
 
                 if (!hash_equals((string) $hash, (string) @hash_file($algo, $path))) {
+                    // A text, translation or image file that differs cannot run.
+                    // readme.txt in particular is rewritten by distribution
+                    // channels, and reporting it as "the plugin was modified" is
+                    // how this check lost the operator's trust on a clean install.
+                    if (ReportLevel::skips_known_artifacts()
+                        && !in_array(strtolower((string) pathinfo($relative, PATHINFO_EXTENSION)), ['php', 'phtml', 'phar', 'inc', 'js', 'mjs', 'html', 'htm'], true)) {
+                        continue;
+                    }
+
                     $modified[] = $relative;
                 }
             }

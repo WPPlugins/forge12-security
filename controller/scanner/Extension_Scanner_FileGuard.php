@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\ScanExclusions;
 use Forge12\Security\Forge12_Security;
 
 /**
@@ -233,6 +234,13 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
 
             $relative = sanitize_text_field((string) $entry['file']);
             $reason   = sanitize_text_field((string) ($entry['reason'] ?? ''));
+
+            // The loader judged this before WordPress existed and cannot read the
+            // operator's list. What it merely noted is held to that list here; what
+            // it blocked is always reported, because a block is something that happened.
+            if (empty($entry['blocked']) && self::honours_exclusion($relative) && ScanExclusions::matches($relative)) {
+                continue;
+            }
 
             do_action(
                 'forge12_security/log',
@@ -487,6 +495,14 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
      */
     public function assess(string $absolute_path, string $relative): ?string
     {
+        // A path the operator excluded is not judged. Every other file check
+        // reads that list; this one did not, so a legitimate connector outside
+        // the usual directories was reported as critical on each of its
+        // requests — 1,663 times on one installation — with no way to stop it.
+        if (self::honours_exclusion($relative) && ScanExclusions::matches($relative)) {
+            return null;
+        }
+
         $is_new = $this->does_not_belong_here($absolute_path, $relative);
 
         // wp-admin serves dozens of legitimate scripts directly.
@@ -536,6 +552,23 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
         return $is_new && !$this->is_published_original($absolute_path)
             ? __('an unrecognised PHP file outside the usual directories', 'forge12-security')
             : null;
+    }
+
+    /**
+     * Whether the operator's excluded-paths list applies to a path at all.
+     *
+     * Not in uploads and not in wp-includes. Those are where a dropped shell
+     * sits, and the list matches on a substring: one broad entry would silence
+     * the guard in the one place it exists for. It is a check that runs on every
+     * request, which is why it is stricter here than a scan is.
+     *
+     * @param string $relative ABSPATH-relative path.
+     * @return bool
+     * @since  3.11.4
+     */
+    private static function honours_exclusion(string $relative): bool
+    {
+        return 0 !== strpos($relative, 'wp-includes/') && false === strpos($relative, 'wp-content/uploads/');
     }
 
     /**
