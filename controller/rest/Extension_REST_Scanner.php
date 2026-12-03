@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\SensitiveFiles;
 use Forge12\Security\Core\WriteAccess;
@@ -784,7 +785,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
         $message = __('Scan cancelled by an administrator. The steps that had not run were not checked.', 'forge12-security');
 
         unset($state['run_open']);
-        $state = Extension_Scanner_FileIntegrity::append_log($state, $message, 'warning');
+        $state = Extension_Scanner_FileIntegrity::append_log($state, $message, 'warning', LogText::of('Scan cancelled by an administrator. The steps that had not run were not checked.'));
         $state['status'] = 'failed';
         $state['cancelled'] = true;
         $state['completed'] = false;
@@ -866,7 +867,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
             if ($started && (time() - $started) > 60) {
                 $state['status'] = 'idle';
                 $state['completed'] = false;
-                $state = Extension_Scanner_FileIntegrity::append_log($state, __('Scan failed to start — server may have blocked background execution. Try again.', 'forge12-security'), 'error');
+                $state = Extension_Scanner_FileIntegrity::append_log($state, __('Scan failed to start — server may have blocked background execution. Try again.', 'forge12-security'), 'error', LogText::of('Scan failed to start — server may have blocked background execution. Try again.'));
                 update_option('f12sec_file_scan_state', $state, false);
                 delete_transient('f12sec_file_scan_lock');
             }
@@ -891,6 +892,18 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         if ($log_offset > 0) {
             $response['log'] = Extension_Scanner_FileIntegrity::log_after($state, $log_offset);
+        }
+
+        // Written in cron, in the site language; shown in the reader's.
+        $response['log'] = Extension_Scanner_FileIntegrity::render_log(is_array($response['log'] ?? null) ? $response['log'] : []);
+
+        // The step names were stored in the language the scan started in.
+        if (is_array($response['steps'] ?? null)) {
+            foreach ($response['steps'] as $key => $step) {
+                if (is_array($step) && isset($step['label'])) {
+                    $response['steps'][$key]['label'] = Extension_Scanner_FileIntegrity::step_label((string) $key, (string) $step['label']);
+                }
+            }
         }
 
         return new \WP_REST_Response($response, 200);
@@ -1041,6 +1054,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         if ($attempts >= self::MAX_RECOVERY_ATTEMPTS) {
             $step = $state['steps'][$state['current_step'] ?? '']['label'] ?? ($state['current_step'] ?? '');
+            $step_term = Extension_Scanner_FileIntegrity::step_term((string) ($state['current_step'] ?? ''), (string) $step);
 
             // Which of the two it is can be told apart, so tell them apart. A
             // continuation still sitting in the queue means WP-Cron never ran
@@ -1063,6 +1077,10 @@ class Extension_REST_Scanner extends BaseControllerComponent
                     $step
                 );
 
+            $i18n = $queued
+                ? LogText::of('The scan paused during "%1$s" and has been waiting %2$s for WP-Cron to continue it. The event is queued but nothing is running it — WP-Cron works by calling wp-cron.php over HTTP, which firewalls, staging passwords and HTTP authentication all block. Keep this page open and the scan will be driven from the browser instead, or set up a real server cron for wp-cron.php.', [$step_term, LogText::duration(time() - ((int) $queued - 5))])
+                : LogText::of('The scan stopped responding during "%s" and could not be resumed — the server ended the process before it could arrange to carry on. Each attempt now takes a smaller bite; keep this page open and start a new scan.', [$step_term]);
+
             // The reported execution limit is not the one that applies on
             // PHP-FPM, and being killed is the only evidence of the real
             // ceiling there is. Take a smaller bite next time.
@@ -1072,7 +1090,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
             $state['status'] = 'idle';
             $state['completed'] = false;
-            $state = Extension_Scanner_FileIntegrity::append_log($state, $message, 'error');
+            $state = Extension_Scanner_FileIntegrity::append_log($state, $message, 'error', $i18n);
 
             update_option('f12sec_file_scan_state', $state, false);
             delete_transient('f12sec_file_scan_lock');
@@ -1086,7 +1104,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         $state['recovery_attempts'] = $attempts + 1;
         $state['recovery_heartbeat'] = $heartbeat;
-        $state = Extension_Scanner_FileIntegrity::append_log($state, __('Scan went quiet — asking it to continue', 'forge12-security'), 'info');
+        $state = Extension_Scanner_FileIntegrity::append_log($state, __('Scan went quiet — asking it to continue', 'forge12-security'), 'info', LogText::of('Scan went quiet — asking it to continue'));
 
         // Deliberately without touching updated_at: that stamp belongs to the
         // scan, and moving it here would make the next check believe progress

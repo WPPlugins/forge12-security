@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.11.5
+ * Version:           3.11.6
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.11.5');
+define('F12_SECURITY_VERSION', '3.11.6');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -70,6 +70,7 @@ require_once F12_SECURITY_DIR . 'core/BotVerification.php';
 require_once F12_SECURITY_DIR . 'core/LogText.php';
 require_once F12_SECURITY_DIR . 'core/ServiceAllowlist.php';
 require_once F12_SECURITY_DIR . 'core/BlockPage.php';
+require_once F12_SECURITY_DIR . 'core/AlertLabels.php';
 require_once F12_SECURITY_DIR . 'core/AlertQueue.php';
 require_once F12_SECURITY_DIR . 'core/AlertRecipients.php';
 require_once F12_SECURITY_DIR . 'core/SilentShield_Transport.php';
@@ -97,6 +98,8 @@ require_once F12_SECURITY_DIR . 'core/Challenge_Requests.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Help.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Tasks.php';
 require_once F12_SECURITY_DIR . 'core/MailLayout.php';
+require_once F12_SECURITY_DIR . 'core/AlertReport.php';
+require_once F12_SECURITY_DIR . 'core/AlertMail.php';
 require_once F12_SECURITY_DIR . 'core/ReportData.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Page.php';
 require_once F12_SECURITY_DIR . 'core/Challenge_Flow.php';

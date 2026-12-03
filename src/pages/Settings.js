@@ -136,24 +136,69 @@ const Settings = () => {
                     </small>
                 </div>
 
-                <div className="f12-form-group">
-                    <label>{__('Send emails for', 'forge12-security')}</label>
-                    <select
-                        value={localSettings.notification_min_severity === 'critical' ? 'critical' : 'high'}
-                        onChange={(e) => handleChange('notification_min_severity', e.target.value)}
-                    >
-                        <option value="critical">{__('Critical findings only', 'forge12-security')}</option>
-                        <option value="high">{__('Critical and high findings', 'forge12-security')}</option>
-                    </select>
-                    <small>{__('Critical findings are sent at once. The rest stays in the plugin and in the weekly report.', 'forge12-security')}</small>
-                </div>
+                <fieldset className="f12-form-group" style={{ border: 0, margin: 0, padding: 0 }}>
+                    <legend style={{ padding: 0, marginBottom: 8, fontWeight: 600 }}>
+                        {__('Send emails for', 'forge12-security')}
+                    </legend>
+                    <div style={{ display: 'grid', gap: 10 }}>
+                        {(() => {
+                            // Unknown or missing values show as the default.
+                            const current = ['critical', 'high', 'medium', 'low'].includes(localSettings.notification_min_severity)
+                                ? localSettings.notification_min_severity
+                                : 'high';
+                            return [
+                                {
+                                    value: 'critical',
+                                    label: __('Critical only', 'forge12-security'),
+                                    help: __('Only confirmed malware and comparable critical findings and events are emailed. The fewest emails.', 'forge12-security'),
+                                },
+                                {
+                                    value: 'high',
+                                    label: __('Critical and high', 'forge12-security'),
+                                    help: __('The default. Also emails high findings and events that should be looked at soon, such as a lockout of an existing account.', 'forge12-security'),
+                                },
+                                {
+                                    value: 'medium',
+                                    label: __('Critical, high and medium', 'forge12-security'),
+                                    help: __('Also emails findings that are often harmless. Noticeably more emails.', 'forge12-security'),
+                                },
+                                {
+                                    value: 'low',
+                                    label: __('All levels', 'forge12-security'),
+                                    help: __('Also emails low findings, which are mostly for information. The most emails.', 'forge12-security'),
+                                },
+                            ].map((option) => (
+                                <label
+                                    key={option.value}
+                                    htmlFor={`f12-min-severity-${option.value}`}
+                                    style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontWeight: 'normal' }}
+                                >
+                                    <input
+                                        id={`f12-min-severity-${option.value}`}
+                                        type="radio"
+                                        name="f12-min-severity"
+                                        value={option.value}
+                                        checked={current === option.value}
+                                        onChange={() => handleChange('notification_min_severity', option.value)}
+                                        style={{ marginTop: 3 }}
+                                    />
+                                    <span>
+                                        <strong>{option.label}</strong>
+                                        <span className="f12-help-text" style={{ display: 'block' }}>{option.help}</span>
+                                    </span>
+                                </label>
+                            ));
+                        })()}
+                    </div>
+                    <small>{__('Findings and events at the chosen level and above are emailed, bundled into one message. Everything else stays in the plugin and in the weekly report. A scan that stopped before it finished is always reported.', 'forge12-security')}</small>
+                </fieldset>
 
                 <Toggle
                     checked={!!localSettings.notification_on_block}
                     onChange={(v) => handleChange('notification_on_block', v)}
                     label={__('Notify on IP Block', 'forge12-security')}
                     description={__('Send an email notification when the firewall refuses a request or blocks an address, and when an address goes over a rate limit.', 'forge12-security')}
-                    hint={__('Can generate many emails on sites with frequent attacks. Consider enabling only if you want to review each block individually.', 'forge12-security')}
+                    hint={__('Refused requests are counted per kind in the bundled alert email, not sent one by one. On sites with frequent attacks this still means more emails.', 'forge12-security')}
                 />
 
                 <Toggle
@@ -168,8 +213,8 @@ const Settings = () => {
                     checked={!!localSettings.notification_on_scan_changes}
                     onChange={(v) => handleChange('notification_on_scan_changes', v)}
                     label={__('Notify on Scan Changes', 'forge12-security')}
-                    description={__('Sends an email summary when a scan detects modified or suspicious files/rows.', 'forge12-security')}
-                    hint={__('Sends a single summary email at the end of each scan instead of per-file notifications. Useful for keeping track of changes without email overload.', 'forge12-security')}
+                    description={__('Includes files a scan found changed in the bundled alert email: changed WordPress core files as high, changed plugin and theme files as medium.', 'forge12-security')}
+                    hint={__('Changes arrive together with everything else from the same scan in one email. Changed plugin and theme files only appear when the level above includes medium.', 'forge12-security')}
                 />
 
                 {(() => {

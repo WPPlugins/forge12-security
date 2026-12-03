@@ -13,6 +13,7 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\KnownArtifacts;
 use Forge12\Security\Core\KnownBadFiles;
+use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\ReportLevel;
 use Forge12\Security\Core\PathMap;
 use Forge12\Security\Core\ScanExclusions;
@@ -23,6 +24,61 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 {
     private const STATE_OPTION = 'f12sec_file_scan_state';
     private const MAX_LOG_ENTRIES = 200;
+
+    /**
+     * The untranslated name of each scan step.
+     *
+     * init_state() stores the name translated, in the language of the request
+     * that starts the scan — usually cron. These are what a reader's language
+     * is looked up from. They must stay identical to the __() literals in
+     * init_state(), which are what the extractor sees.
+     *
+     * @since 3.11.6
+     */
+    private const STEP_LABELS = [
+        'server_state'      => 'Server State',
+        'core_integrity'    => 'File Changes',
+        'malware_scan'      => 'Malware Scan',
+        'known_hashes'      => 'Unpublished Files',
+        'content_safety'    => 'Content Safety',
+        'public_files'      => 'Public Files',
+        'password_strength' => 'Password Strength',
+        'vulnerability'     => 'Vulnerability Scan',
+        'user_audit'        => 'User & Option Audit',
+        'persistence'       => 'Persistence',
+    ];
+
+    /**
+     * The name of a scan step in the current language.
+     *
+     * @param string $step_key The step's key in the scan state.
+     * @param string $stored   The name as stored, for a step not listed.
+     * @return string The name to show.
+     * @since  3.11.6
+     */
+    public static function step_label(string $step_key, string $stored = ''): string
+    {
+        if (!isset(self::STEP_LABELS[$step_key])) {
+            return $stored;
+        }
+
+        // The literals are in init_state(), for the extractor.
+        // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText
+        return translate(self::STEP_LABELS[$step_key], 'forge12-security');
+    }
+
+    /**
+     * The name of a scan step as a LogText argument, translated when read.
+     *
+     * @param string $step_key The step's key in the scan state.
+     * @param string $stored   The name as stored, used for a step not listed.
+     * @return array|string A LogText term, or the stored name.
+     * @since  3.11.6
+     */
+    public static function step_term(string $step_key, string $stored)
+    {
+        return isset(self::STEP_LABELS[$step_key]) ? LogText::term(self::STEP_LABELS[$step_key]) : $stored;
+    }
 
     /**
      * How many times one request may re-enter the malware walk.
@@ -542,9 +598,19 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['cursor'][$key] = $value;
     }
 
-    private function add_log(string $message, string $type = 'info'): void
+    /**
+     * Add a line to this scan's log.
+     *
+     * @param string $message The line, translated as it is written.
+     * @param string $type    info, success, warning or error.
+     * @param array  $i18n    LogText::of()/plural() of the same line, or a list
+     *                        of them for a line put together from several
+     *                        sentences. See render_log().
+     * @return void
+     */
+    private function add_log(string $message, string $type = 'info', array $i18n = []): void
     {
-        $this->state = self::append_log($this->state, $message, $type);
+        $this->state = self::append_log($this->state, $message, $type, $i18n);
     }
 
     /**
@@ -565,13 +631,21 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * instance of this class, and two ways of appending is how the count and
      * the entries stop agreeing.
      *
+     * The line is stored translated, in whatever language the request that
+     * wrote it had loaded: the site language for cron, which is where a scan
+     * runs. With `$i18n` the template and values are kept next to it, and
+     * render_log() puts the line together again in the reader's language.
+     *
      * @param array  $state   The scan state.
      * @param string $message The log line.
      * @param string $type    info, success, warning or error.
+     * @param array  $i18n    LogText::of()/plural() of the same line, or a
+     *                        list of them joined by a space. Empty for a line
+     *                        that has no template (a message from elsewhere).
      * @return array The state with the line appended.
      * @since  3.7.4
      */
-    public static function append_log(array $state, string $message, string $type = 'info'): array
+    public static function append_log(array $state, string $message, string $type = 'info', array $i18n = []): array
     {
         $log = is_array($state['log'] ?? null) ? $state['log'] : [];
 
@@ -579,11 +653,17 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         // it holds, so its length is the count.
         $seq = max((int) ($state['log_seq'] ?? 0), count($log));
 
-        $log[] = [
+        $entry = [
             'time'    => current_time('H:i:s'),
             'message' => $message,
             'type'    => $type,
         ];
+
+        if (!empty($i18n)) {
+            $entry[LogText::KEY] = $i18n;
+        }
+
+        $log[] = $entry;
 
         if (count($log) > self::MAX_LOG_ENTRIES) {
             $log = array_slice($log, -self::MAX_LOG_ENTRIES);
@@ -631,6 +711,64 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         return max((int) ($state['log_seq'] ?? 0), count($log));
     }
 
+    /**
+     * Log entries as a reader gets them: each line in the reader's language.
+     *
+     * A line written with a template is put together again from it; a line
+     * without one, which includes every line written before templates were
+     * kept, is shown as it was stored. The template itself is not handed out,
+     * so the entries keep the fields the page has always read.
+     *
+     * @param array $log Entries as stored in the scan state.
+     * @return array Entries with time, message and type.
+     * @since  3.11.5
+     */
+    public static function render_log(array $log): array
+    {
+        $out = [];
+
+        foreach ($log as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+
+            $stored = (string) ($entry['message'] ?? '');
+            $i18n   = $entry[LogText::KEY] ?? null;
+            $text   = $stored;
+
+            if (is_array($i18n) && isset($i18n['t'])) {
+                $text = LogText::render($stored, [LogText::KEY => $i18n]);
+            } elseif (is_array($i18n) && !empty($i18n) && array_is_list($i18n)) {
+                // Several sentences in one line. One part that cannot be put
+                // together makes the stored line the safer answer.
+                $parts = [];
+
+                foreach ($i18n as $part) {
+                    $rendered = is_array($part) ? LogText::render('', [LogText::KEY => $part]) : '';
+
+                    if ('' === $rendered) {
+                        $parts = null;
+                        break;
+                    }
+
+                    $parts[] = $rendered;
+                }
+
+                if (null !== $parts) {
+                    $text = implode(' ', $parts);
+                }
+            }
+
+            $out[] = [
+                'time'    => $entry['time'] ?? '',
+                'message' => $text,
+                'type'    => $entry['type'] ?? 'info',
+            ];
+        }
+
+        return $out;
+    }
+
     private function set_step(string $step_key): void
     {
         if (!isset($this->state['steps'][$step_key])) {
@@ -649,7 +787,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->add_log(
                 /* translators: %s: name of the scan step */
                 sprintf(__('Starting step: %s', 'forge12-security'), $this->state['steps'][$step_key]['label']),
-                'info'
+                'info',
+                LogText::of('Starting step: %s', [self::step_term($step_key, (string) $this->state['steps'][$step_key]['label'])])
             );
         }
 
@@ -669,7 +808,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     number_format_i18n($step['files']),
                     $step['issues']
                 ),
-                $step['issues'] > 0 ? 'warning' : 'success'
+                $step['issues'] > 0 ? 'warning' : 'success',
+                LogText::of('Step completed: %1$s — %2$s files checked, %3$s issues', [self::step_term($step_key, (string) $step['label']), LogText::number($step['files']), $step['issues']])
             );
             $this->save_state();
         }
@@ -851,7 +991,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 __('The previous stretch was ended by the server before it could pause. The next stretches will be shorter (%d s).', 'forge12-security'),
                 $budget
             ),
-            'warning'
+            'warning',
+            LogText::of('The previous stretch was ended by the server before it could pause. The next stretches will be shorter (%d s).', [$budget])
         );
 
         if ($stalled < self::MAX_STALLED_KILLS) {
@@ -873,7 +1014,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             '' !== $last ? $last : '—'
         );
 
-        $this->fail_scan($message, $step_key);
+        $this->fail_scan($message, $step_key, LogText::plural('The server ended the scan %1$d time during "%2$s" without it getting any further, so it has been stopped and a new scan can be started. Last file reached: %3$s', 'The server ended the scan %1$d times in a row during "%2$s" without it getting any further, so it has been stopped and a new scan can be started. Last file reached: %3$s', (int) $stalled, [$stalled, self::step_term($step_key, $step), '' !== $last ? $last : '—']));
 
         return true;
     }
@@ -886,10 +1027,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      * @return void
      * @since  3.8.4
      */
-    private function fail_scan(string $message, string $step_key): void
+    private function fail_scan(string $message, string $step_key, array $i18n = []): void
     {
         unset($this->state['run_open']);
-        $this->add_log($message, 'error');
+        $this->add_log($message, 'error', $i18n);
         $this->state['status'] = 'failed';
         $this->state['completed'] = false;
         $this->state['failed_at'] = current_time('mysql', true);
@@ -1285,7 +1426,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         $used,
                         $limit
                     ),
-                    $step_key
+                    $step_key,
+                    LogText::plural(
+                        'The scan paused %1$d time during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.',
+                        'The scan paused %1$d times in a row during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.',
+                        (int) $count,
+                        [$count, '' !== $step ? self::step_term($step_key, $step) : '—', $used, $limit]
+                    )
                 );
 
                 return;
@@ -1305,22 +1452,29 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     /* translators: 1: memory in use in MB, 2: memory limit in MB */
                     ? sprintf(__('Memory limit reached (%1$d MB of %2$d MB in use) — the scan is paused, and nothing on this site will resume it.', 'forge12-security'), $used, $limit)
                     : __('Execution limit reached — the scan is paused, and nothing on this site will resume it.', 'forge12-security'),
-                'error'
+                'error',
+                $memory
+                    ? LogText::of('Memory limit reached (%1$d MB of %2$d MB in use) — the scan is paused, and nothing on this site will resume it.', [$used, $limit])
+                    : LogText::of('Execution limit reached — the scan is paused, and nothing on this site will resume it.')
             );
-            $this->add_log($cron['summary'], 'error');
+            $this->add_log($cron['summary'], 'error', (array) ($cron['summary_i18n'] ?? []));
         } else {
             $this->add_log(
                 $memory
                     /* translators: 1: memory in use in MB, 2: memory limit in MB */
                     ? sprintf(__('Memory limit reached (%1$d MB of %2$d MB in use) — scan will resume automatically', 'forge12-security'), $used, $limit)
                     : __('Execution limit reached — scan will resume automatically', 'forge12-security'),
-                'info'
+                'info',
+                $memory
+                    ? LogText::of('Memory limit reached (%1$d MB of %2$d MB in use) — scan will resume automatically', [$used, $limit])
+                    : LogText::of('Execution limit reached — scan will resume automatically')
             );
 
             if (defined('DISABLE_WP_CRON') && DISABLE_WP_CRON) {
                 $this->add_log(
                     __('WP-Cron is disabled here — the scan continues when the server cron next calls wp-cron.php.', 'forge12-security'),
-                    'info'
+                    'info',
+                    LogText::of('WP-Cron is disabled here — the scan continues when the server cron next calls wp-cron.php.')
                 );
             }
         }
@@ -1393,7 +1547,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->state = $existing;
             $this->carried_seconds = (float) ($existing['active_seconds'] ?? 0);
             $this->window_files = (int) ($existing['files_scanned'] ?? 0);
-            $this->add_log(__('Scan resumed after execution pause', 'forge12-security'), 'info');
+            $this->add_log(__('Scan resumed after execution pause', 'forge12-security'), 'info', LogText::of('Scan resumed after execution pause'));
 
             if ($this->account_for_killed_run()) {
                 return;
@@ -1414,12 +1568,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             // quarantined entries are preserved.
             $cleared = (new Model_FileChecksum($app))->delete_findings();
             $this->init_state();
-            $this->add_log(__('Security scan started', 'forge12-security'), 'info');
+            $this->add_log(__('Security scan started', 'forge12-security'), 'info', LogText::of('Security scan started'));
             if ($cleared > 0) {
                 $this->add_log(
                     /* translators: %d: number of findings removed */
                     sprintf(_n('Cleared %d previous finding', 'Cleared %d previous findings', (int) $cleared, 'forge12-security'), $cleared),
-                    'info'
+                    'info',
+                    LogText::plural('Cleared %d previous finding', 'Cleared %d previous findings', (int) $cleared, [$cleared])
                 );
             }
             if ($watched > 0) {
@@ -1429,13 +1584,15 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         _n('%d reported file is gone since the last scan. Nothing here removed it, so the path is watched from now on — a file that comes back on its own is put back by something.', '%d reported files are gone since the last scan. Nothing here removed them, so the paths are watched from now on — a file that comes back on its own is put back by something.', (int) $watched, 'forge12-security'),
                         $watched
                     ),
-                    'info'
+                    'info',
+                    LogText::plural('%d reported file is gone since the last scan. Nothing here removed it, so the path is watched from now on — a file that comes back on its own is put back by something.', '%d reported files are gone since the last scan. Nothing here removed them, so the paths are watched from now on — a file that comes back on its own is put back by something.', (int) $watched, [$watched])
                 );
             }
             $this->add_log(
                 /* translators: 1: WordPress version, 2: PHP version, 3: max_execution_time in seconds */
                 sprintf(__('WordPress %1$s | PHP %2$s | max_execution_time=%3$ss', 'forge12-security'), get_bloginfo('version'), PHP_VERSION, $this->max_time),
-                'info'
+                'info',
+                LogText::of('WordPress %1$s | PHP %2$s | max_execution_time=%3$ss', [get_bloginfo('version'), PHP_VERSION, $this->max_time])
             );
             $this->save_state();
         }
@@ -1545,7 +1702,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->state['issues_found'],
                 $elapsed
             ),
-            'success'
+            'success',
+            LogText::of('Scan complete. %1$s files scanned, %2$s issues found in %3$ss.', [LogText::number($this->state['files_scanned']), $this->state['issues_found'], $elapsed])
         );
         $this->save_state();
 
@@ -1592,7 +1750,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $e->getLine()
             );
 
-            $this->add_log($message, 'error');
+            $this->add_log($message, 'error', LogText::of('SCAN ERROR: %1$s in %2$s:%3$d', [$e->getMessage(), basename($e->getFile()), $e->getLine()]));
 
             // Read before the live fields are cleared below — which step was in
             // hand is the most useful thing about a failure.
@@ -1738,14 +1896,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $resumed = $this->cursor('core_index') > 0;
 
         if (!$resumed) {
-            $this->add_log(__('Fetching WordPress core checksums...', 'forge12-security'));
+            $this->add_log(__('Fetching WordPress core checksums...', 'forge12-security'), 'info', LogText::of('Fetching WordPress core checksums...'));
             $this->save_state();
         }
 
         $checksums = $this->get_core_checksums();
 
         if (empty($checksums)) {
-            $this->add_log(__('Could not fetch core checksums from WordPress.org', 'forge12-security'), 'error');
+            $this->add_log(__('Could not fetch core checksums from WordPress.org', 'forge12-security'), 'error', LogText::of('Could not fetch core checksums from WordPress.org'));
             $this->state['steps']['core_integrity']['status'] = 'error';
             $this->save_state();
             return;
@@ -1774,7 +1932,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->add_log(
                 /* translators: %s: number of checksums */
                 sprintf(__('Received %s core checksums from WordPress.org', 'forge12-security'), number_format_i18n($total)),
-                'success'
+                'success',
+                LogText::of('Received %s core checksums from WordPress.org', [LogText::number($total)])
             );
         }
 
@@ -1798,7 +1957,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->state['current_directory'] = $dir;
                 $this->add_log(
                     /* translators: %s: directory path */
-                    sprintf(__('Scanning directory: %s/', 'forge12-security'), $dir)
+                    sprintf(__('Scanning directory: %s/', 'forge12-security'), $dir),
+                    'info', LogText::of('Scanning directory: %s/', [$dir])
                 );
             }
 
@@ -1828,7 +1988,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $this->add_log(
                         /* translators: %s: path of the missing WordPress core file */
                         sprintf(__('Missing core file: %s', 'forge12-security'), $file),
-                        'warning'
+                        'warning',
+                        LogText::of('Missing core file: %s', [$file])
                     );
                 } else {
                     $bundled_count++;
@@ -1863,7 +2024,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $this->add_log(
                         /* translators: %s: path of the modified WordPress core file */
                         sprintf(__('Modified core file: %s', 'forge12-security'), $file),
-                        'warning'
+                        'warning',
+                        LogText::of('Modified core file: %s', [$file])
                     );
 
                     do_action(
@@ -1895,7 +2057,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->set_cursor('core_excluded', $excluded_count);
 
             if (($i + 1) % $chunk_size === 0) {
-                $this->add_log($this->core_progress_line($i + 1, $total, $modified_count, $missing_count));
+                $this->add_log($this->core_progress_line($i + 1, $total, $modified_count, $missing_count), 'info', $this->core_progress_text($i + 1, $total, $modified_count, $missing_count));
                 $this->save_state();
 
                 if (!empty($settings['scanner_low_resource'])) {
@@ -1914,7 +2076,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         }
 
         if ($start < $total) {
-            $this->add_log($this->core_progress_line($total, $total, $modified_count, $missing_count));
+            $this->add_log($this->core_progress_line($total, $total, $modified_count, $missing_count), 'info', $this->core_progress_text($total, $total, $modified_count, $missing_count));
 
             if ($excluded_count > 0) {
                 $this->add_log(
@@ -1922,7 +2084,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         /* translators: %s: number of files */
                         __('%s core file(s) were not judged — they sit under an excluded path', 'forge12-security'),
                         number_format_i18n($excluded_count)
-                    )
+                    ),
+                    'info', LogText::of('%s core file(s) were not judged — they sit under an excluded path', [LogText::number($excluded_count)])
                 );
             }
 
@@ -1932,7 +2095,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         /* translators: %s: number of files */
                         __('%s entries under wp-content were left to their own steps — bundled themes, Akismet, and the translation files the manifest lists for this locale', 'forge12-security'),
                         number_format_i18n($bundled_count)
-                    )
+                    ),
+                    'info', LogText::of('%s entries under wp-content were left to their own steps — bundled themes, Akismet, and the translation files the manifest lists for this locale', [LogText::number($bundled_count)])
                 );
             }
         }
@@ -2025,6 +2189,20 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         );
     }
 
+    /**
+     * The template and values of core_progress_line(), for LogText.
+     *
+     * @param int $done     Files checked.
+     * @param int $total    Files in total.
+     * @param int $modified Modified count.
+     * @param int $missing  Missing count.
+     * @return array The LogText entry.
+     */
+    private function core_progress_text(int $done, int $total, int $modified, int $missing): array
+    {
+        return LogText::of('Checked %1$s / %2$s core files (%3$s modified, %4$s missing)', [LogText::number($done), LogText::number($total), $modified, $missing]);
+    }
+
     private function run_added_files_sub(Model_FileChecksum $model, int $chunk_size, array $settings): void
     {
         if (($settings['scanner_step_added_files'] ?? true) === false || ($settings['scanner_step_added_files'] ?? true) === 0) {
@@ -2041,7 +2219,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if (empty($checksums)) {
             $this->add_log(
                 __('Could not fetch core checksums from WordPress.org — skipping the unknown-file check', 'forge12-security'),
-                'error'
+                'error',
+                LogText::of('Could not fetch core checksums from WordPress.org — skipping the unknown-file check')
             );
             $this->state['steps']['core_integrity']['status'] = 'error';
             $this->save_state();
@@ -2071,7 +2250,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: directory path */
                     sprintf(__('Directory not found: %s — skipping', 'forge12-security'), $dir),
-                    'warning'
+                    'warning',
+                    LogText::of('Directory not found: %s — skipping', [$dir])
                 );
                 $this->set_cursor('added_dir', $d + 1);
                 $this->set_cursor('added_offset', 0);
@@ -2083,7 +2263,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             if (0 === $skip) {
                 $this->add_log(
                     /* translators: %s: directory path */
-                    sprintf(__('Scanning for unknown files in: %s/', 'forge12-security'), $dir)
+                    sprintf(__('Scanning for unknown files in: %s/', 'forge12-security'), $dir),
+                    'info', LogText::of('Scanning for unknown files in: %s/', [$dir])
                 );
             }
 
@@ -2143,7 +2324,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         number_format_i18n($visited),
                         $dir,
                         $added_count
-                    )
+                    ),
+                    'info', LogText::of('Scanned %1$s files in %2$s/ — %3$s unknown files found so far', [LogText::number($visited), $dir, $added_count])
                 );
                 $this->save_state();
 
@@ -2165,7 +2347,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('Finished %1$s/ — %2$s unknown files found', 'forge12-security'),
                     $dir,
                     $added_count
-                )
+                ),
+                'info', LogText::of('Finished %1$s/ — %2$s unknown files found', [$dir, $added_count])
             );
             $this->save_state();
 
@@ -2316,7 +2499,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         closedir($handle);
 
         if (empty($unknown)) {
-            $this->add_log(__('Installation root — nothing unaccounted for', 'forge12-security'), 'success');
+            $this->add_log(__('Installation root — nothing unaccounted for', 'forge12-security'), 'success', LogText::of('Installation root — nothing unaccounted for'));
 
             return 0;
         }
@@ -2327,7 +2510,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 __('Installation root — %s file(s) WordPress did not ship', 'forge12-security'),
                 number_format_i18n(count($unknown))
             ),
-            'warning'
+            'warning',
+            LogText::of('Installation root — %s file(s) WordPress did not ship', [LogText::number(count($unknown))])
         );
 
         return $this->process_added_files($model, $unknown);
@@ -2657,7 +2841,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         /* translators: %s: directory path */
                         __('Looking for executable files in: %s/', 'forge12-security'),
                         $label
-                    )
+                    ),
+                    'info', LogText::of('Looking for executable files in: %s/', [$label])
                 );
                 $this->save_state();
             }
@@ -3034,14 +3219,16 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('More than %s executable files were found in data directories — the rest were not examined. That is not a clean installation; look at the ones reported before trusting the count.', 'forge12-security'),
                     number_format_i18n(self::DATA_DIR_MAX_CANDIDATES)
                 ),
-                'warning'
+                'warning',
+                LogText::of('More than %s executable files were found in data directories — the rest were not examined. That is not a clean installation; look at the ones reported before trusting the count.', [LogText::number(self::DATA_DIR_MAX_CANDIDATES)])
             );
         }
 
         if (empty($candidates)) {
             $this->add_log(
                 __('Data directories — no executable files where only data belongs', 'forge12-security'),
-                'success'
+                'success',
+                LogText::of('Data directories — no executable files where only data belongs')
             );
 
             return 0;
@@ -3080,7 +3267,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     number_format_i18n(count($files)),
                     $group
                 ),
-                'warning'
+                'warning',
+                LogText::of('%1$s executable files sit below %2$s/ — reported once, as one place to look at rather than one finding each.', [LogText::number(count($files)), $group])
             );
         }
 
@@ -3167,7 +3355,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 __('%s is executable code in a directory that should only hold data', 'forge12-security'),
                 $relative_path
             ),
-            'warning'
+            'warning',
+            LogText::of('%s is executable code in a directory that should only hold data', [$relative_path])
         );
 
         if ('' !== $bad_name) {
@@ -3220,10 +3409,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $start = $this->cursor('plugin_index');
 
         if (0 === $start) {
-            $this->add_log(__('--- Plugin integrity check ---', 'forge12-security'));
+            $this->add_log(__('--- Plugin integrity check ---', 'forge12-security'), 'info', LogText::of('--- Plugin integrity check ---'));
             $this->add_log(
                 /* translators: %s: number of plugins */
-                sprintf(__('Found %s installed plugins to check', 'forge12-security'), $plugin_count)
+                sprintf(__('Found %s installed plugins to check', 'forge12-security'), $plugin_count),
+                'info', LogText::of('Found %s installed plugins to check', [$plugin_count])
             );
             $this->save_state();
         }
@@ -3269,7 +3459,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if (empty($version)) {
             $this->add_log(
                 /* translators: %s: plugin or theme name */
-                sprintf(__('Skipping %s — no version info', 'forge12-security'), $display_name)
+                sprintf(__('Skipping %s — no version info', 'forge12-security'), $display_name),
+                'info', LogText::of('Skipping %s — no version info', [$display_name])
             );
             return;
         }
@@ -3283,7 +3474,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('No checksums available for %1$s (v%2$s) — skipping', 'forge12-security'),
                     $display_name,
                     $version
-                )
+                ),
+                'info', LogText::of('No checksums available for %1$s (v%2$s) — skipping', [$display_name, $version])
             );
             return;
         }
@@ -3296,7 +3488,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $display_name,
                 $version,
                 $file_count
-            )
+            ),
+            'info', LogText::of('Scanning plugin: %1$s (v%2$s) — %3$s files', [$display_name, $version, $file_count])
         );
         $this->state['current_directory'] = 'wp-content/plugins/' . $slug;
         $this->save_state();
@@ -3340,7 +3533,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: path of the missing file */
                     sprintf(__('Missing plugin file: %s', 'forge12-security'), $relative_path),
-                    'warning'
+                    'warning',
+                    LogText::of('Missing plugin file: %s', [$relative_path])
                 );
                 continue;
             }
@@ -3363,7 +3557,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: path of the modified file */
                     sprintf(__('Modified plugin file: %s', 'forge12-security'), $relative_path),
-                    'warning'
+                    'warning',
+                    LogText::of('Modified plugin file: %s', [$relative_path])
                 );
 
                 do_action(
@@ -3413,7 +3608,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('%1$s file(s) in %2$s were not judged — they sit under an excluded path', 'forge12-security'),
                     number_format_i18n($excluded),
                     $display_name
-                )
+                ),
+                'info', LogText::of('%1$s file(s) in %2$s were not judged — they sit under an excluded path', [LogText::number($excluded), $display_name])
             );
         }
 
@@ -3425,7 +3621,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $display_name,
                     $plugin_issues
                 ),
-                'warning'
+                'warning',
+                LogText::of('Plugin %1$s: %2$s issues found', [$display_name, $plugin_issues])
             );
         } elseif ($soft_changes > 0) {
             $this->add_log(
@@ -3434,13 +3631,15 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('Plugin %s: OK (its readme differs from the published hash, which is normal and not reported)', 'forge12-security'),
                     $display_name
                 ),
-                'success'
+                'success',
+                LogText::of('Plugin %s: OK (its readme differs from the published hash, which is normal and not reported)', [$display_name])
             );
         } else {
             $this->add_log(
                 /* translators: %s: plugin name */
                 sprintf(__('Plugin %s: OK', 'forge12-security'), $display_name),
-                'success'
+                'success',
+                LogText::of('Plugin %s: OK', [$display_name])
             );
         }
 
@@ -3622,7 +3821,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $relative_path,
                     $display_name
                 ),
-                'warning'
+                'warning',
+                LogText::of('%1$s is not part of the published %2$s package', [$relative_path, $display_name])
             );
 
             if ('' !== $bad_name) {
@@ -3665,7 +3865,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('%1$s file(s) in %2$s are not in the published package but are not executable — not reported.', 'forge12-security'),
                     number_format_i18n($ignored),
                     $display_name
-                )
+                ),
+                'info', LogText::of('%1$s file(s) in %2$s are not in the published package but are not executable — not reported.', [LogText::number($ignored), $display_name])
             );
         }
 
@@ -3811,10 +4012,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $start = $this->cursor('theme_index');
 
         if (0 === $start) {
-            $this->add_log(__('--- Theme integrity check ---', 'forge12-security'));
+            $this->add_log(__('--- Theme integrity check ---', 'forge12-security'), 'info', LogText::of('--- Theme integrity check ---'));
             $this->add_log(
                 /* translators: %s: number of themes */
-                sprintf(__('Found %s installed themes to check', 'forge12-security'), $theme_count)
+                sprintf(__('Found %s installed themes to check', 'forge12-security'), $theme_count),
+                'info', LogText::of('Found %s installed themes to check', [$theme_count])
             );
             $this->save_state();
         }
@@ -3852,7 +4054,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if (empty($version)) {
             $this->add_log(
                 /* translators: %s: plugin or theme name */
-                sprintf(__('Skipping %s — no version info', 'forge12-security'), $display_name)
+                sprintf(__('Skipping %s — no version info', 'forge12-security'), $display_name),
+                'info', LogText::of('Skipping %s — no version info', [$display_name])
             );
             return;
         }
@@ -3866,7 +4069,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('No checksums available for %1$s (v%2$s) — skipping', 'forge12-security'),
                     $display_name,
                     $version
-                )
+                ),
+                'info', LogText::of('No checksums available for %1$s (v%2$s) — skipping', [$display_name, $version])
             );
             return;
         }
@@ -3879,7 +4083,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $display_name,
                 $version,
                 $file_count
-            )
+            ),
+            'info', LogText::of('Scanning theme: %1$s (v%2$s) — %3$s files', [$display_name, $version, $file_count])
         );
         $this->state['current_directory'] = 'wp-content/themes/' . $theme_slug;
         $this->save_state();
@@ -3919,7 +4124,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: path of the missing file */
                     sprintf(__('Missing theme file: %s', 'forge12-security'), $relative_path),
-                    'warning'
+                    'warning',
+                    LogText::of('Missing theme file: %s', [$relative_path])
                 );
                 continue;
             }
@@ -3939,7 +4145,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: path of the modified file */
                     sprintf(__('Modified theme file: %s', 'forge12-security'), $relative_path),
-                    'warning'
+                    'warning',
+                    LogText::of('Modified theme file: %s', [$relative_path])
                 );
 
                 do_action(
@@ -3988,7 +4195,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('%1$s file(s) in %2$s were not judged — they sit under an excluded path', 'forge12-security'),
                     number_format_i18n($excluded),
                     $display_name
-                )
+                ),
+                'info', LogText::of('%1$s file(s) in %2$s were not judged — they sit under an excluded path', [LogText::number($excluded), $display_name])
             );
         }
 
@@ -4000,7 +4208,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $display_name,
                     $theme_issues
                 ),
-                'warning'
+                'warning',
+                LogText::of('Theme %1$s: %2$s issues found', [$display_name, $theme_issues])
             );
         } elseif ($soft_changes > 0) {
             $this->add_log(
@@ -4009,13 +4218,15 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('Theme %s: OK (its readme differs from the published hash, which is normal and not reported)', 'forge12-security'),
                     $display_name
                 ),
-                'success'
+                'success',
+                LogText::of('Theme %s: OK (its readme differs from the published hash, which is normal and not reported)', [$display_name])
             );
         } else {
             $this->add_log(
                 /* translators: %s: theme name */
                 sprintf(__('Theme %s: OK', 'forge12-security'), $display_name),
-                'success'
+                'success',
+                LogText::of('Theme %s: OK', [$display_name])
             );
         }
 
@@ -4038,10 +4249,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if (version_compare(PHP_VERSION, '8.1', '<')) {
             $issues++;
             /* translators: %s: the PHP version in use */
-            $this->add_log(sprintf(__('PHP %s is outdated — 8.1+ recommended', 'forge12-security'), PHP_VERSION), 'warning');
+            $this->add_log(sprintf(__('PHP %s is outdated — 8.1+ recommended', 'forge12-security'), PHP_VERSION), 'warning', LogText::of('PHP %s is outdated — 8.1+ recommended', [PHP_VERSION]));
         } else {
             /* translators: %s: the PHP version in use */
-            $this->add_log(sprintf(__('PHP %s — OK', 'forge12-security'), PHP_VERSION), 'success');
+            $this->add_log(sprintf(__('PHP %s — OK', 'forge12-security'), PHP_VERSION), 'success', LogText::of('PHP %s — OK', [PHP_VERSION]));
         }
 
         // WordPress version
@@ -4061,37 +4272,37 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if ($latest && version_compare($wp_version, $latest, '<')) {
             $issues++;
             /* translators: 1: installed WordPress version, 2: available version */
-            $this->add_log(sprintf(__('WordPress %1$s — update to %2$s available', 'forge12-security'), $wp_version, $latest), 'warning');
+            $this->add_log(sprintf(__('WordPress %1$s — update to %2$s available', 'forge12-security'), $wp_version, $latest), 'warning', LogText::of('WordPress %1$s — update to %2$s available', [$wp_version, $latest]));
         } else {
             /* translators: %s: the WordPress version in use */
-            $this->add_log(sprintf(__('WordPress %s — up to date', 'forge12-security'), $wp_version), 'success');
+            $this->add_log(sprintf(__('WordPress %s — up to date', 'forge12-security'), $wp_version), 'success', LogText::of('WordPress %s — up to date', [$wp_version]));
         }
 
         // HTTPS
         $checks++;
         if (is_ssl()) {
-            $this->add_log(__('HTTPS — active', 'forge12-security'), 'success');
+            $this->add_log(__('HTTPS — active', 'forge12-security'), 'success', LogText::of('HTTPS — active'));
         } else {
             $issues++;
-            $this->add_log(__('HTTPS — NOT active', 'forge12-security'), 'warning');
+            $this->add_log(__('HTTPS — NOT active', 'forge12-security'), 'warning', LogText::of('HTTPS — NOT active'));
         }
 
         // WP_DEBUG
         $checks++;
         if (defined('WP_DEBUG') && WP_DEBUG) {
             $issues++;
-            $this->add_log(__('WP_DEBUG is enabled — disable in production', 'forge12-security'), 'warning');
+            $this->add_log(__('WP_DEBUG is enabled — disable in production', 'forge12-security'), 'warning', LogText::of('WP_DEBUG is enabled — disable in production'));
         } else {
-            $this->add_log(__('WP_DEBUG — disabled', 'forge12-security'), 'success');
+            $this->add_log(__('WP_DEBUG — disabled', 'forge12-security'), 'success', LogText::of('WP_DEBUG — disabled'));
         }
 
         // File editor
         $checks++;
         if (defined('DISALLOW_FILE_EDIT') && DISALLOW_FILE_EDIT) {
-            $this->add_log(__('File editor — disabled', 'forge12-security'), 'success');
+            $this->add_log(__('File editor — disabled', 'forge12-security'), 'success', LogText::of('File editor — disabled'));
         } else {
             $issues++;
-            $this->add_log(__('File editor — enabled (add DISALLOW_FILE_EDIT to wp-config.php)', 'forge12-security'), 'warning');
+            $this->add_log(__('File editor — enabled (add DISALLOW_FILE_EDIT to wp-config.php)', 'forge12-security'), 'warning', LogText::of('File editor — enabled (add DISALLOW_FILE_EDIT to wp-config.php)'));
         }
 
         // DB prefix
@@ -4099,10 +4310,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         global $wpdb;
         if ($wpdb->prefix === 'wp_') {
             $issues++;
-            $this->add_log(__('Database prefix — default "wp_" (consider changing)', 'forge12-security'), 'warning');
+            $this->add_log(__('Database prefix — default "wp_" (consider changing)', 'forge12-security'), 'warning', LogText::of('Database prefix — default "wp_" (consider changing)'));
         } else {
             /* translators: %s: the database table prefix */
-            $this->add_log(sprintf(__('Database prefix — "%s"', 'forge12-security'), $wpdb->prefix), 'success');
+            $this->add_log(sprintf(__('Database prefix — "%s"', 'forge12-security'), $wpdb->prefix), 'success', LogText::of('Database prefix — "%s"', [$wpdb->prefix]));
         }
 
         // PHP extensions
@@ -4112,9 +4323,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         if (!empty($missing_ext)) {
             $issues++;
             /* translators: %s: comma-separated list of extension names */
-            $this->add_log(sprintf(__('Missing PHP extensions: %s', 'forge12-security'), implode(', ', $missing_ext)), 'warning');
+            $this->add_log(sprintf(__('Missing PHP extensions: %s', 'forge12-security'), implode(', ', $missing_ext)), 'warning', LogText::of('Missing PHP extensions: %s', [implode(', ', $missing_ext)]));
         } else {
-            $this->add_log(__('PHP extensions — all required present', 'forge12-security'), 'success');
+            $this->add_log(__('PHP extensions — all required present', 'forge12-security'), 'success', LogText::of('PHP extensions — all required present'));
         }
 
         // wp-config.php permissions
@@ -4125,10 +4336,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             if ($perms > 0644) {
                 $issues++;
                 /* translators: %o: file permissions in octal */
-                $this->add_log(sprintf(__('wp-config.php permissions: %o — should be 644 or less', 'forge12-security'), $perms), 'warning');
+                $this->add_log(sprintf(__('wp-config.php permissions: %o — should be 644 or less', 'forge12-security'), $perms), 'warning', LogText::of('wp-config.php permissions: %o — should be 644 or less', [$perms]));
             } else {
                 /* translators: %o: file permissions in octal */
-                $this->add_log(sprintf(__('wp-config.php permissions: %o — OK', 'forge12-security'), $perms), 'success');
+                $this->add_log(sprintf(__('wp-config.php permissions: %o — OK', 'forge12-security'), $perms), 'success', LogText::of('wp-config.php permissions: %o — OK', [$perms]));
             }
         }
 
@@ -4139,7 +4350,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $write = \Forge12\Security\Core\WriteAccess::report();
 
         if (empty($write['issues'])) {
-            $this->add_log(__('File writing — WordPress can write where it needs to', 'forge12-security'), 'success');
+            $this->add_log(__('File writing — WordPress can write where it needs to', 'forge12-security'), 'success', LogText::of('File writing — WordPress can write where it needs to'));
         } else {
             foreach ($write['issues'] as $issue) {
                 $severity = (string) ($issue['severity'] ?? 'info');
@@ -4150,7 +4361,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
                 $this->add_log(
                     (string) ($issue['message'] ?? ''),
-                    'critical' === $severity ? 'error' : ('warning' === $severity ? 'warning' : 'info')
+                    'critical' === $severity ? 'error' : ('warning' === $severity ? 'warning' : 'info'),
+                    (array) ($issue[LogText::KEY] ?? [])
                 );
             }
         }
@@ -4167,7 +4379,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $issues++;
         }
 
-        $this->add_log($cron['summary'], $cron['severity']);
+        $this->add_log($cron['summary'], $cron['severity'], (array) ($cron['summary_i18n'] ?? []));
 
         foreach ($cron['notes'] as $note) {
             $severity = (string) ($note['severity'] ?? 'info');
@@ -4176,16 +4388,16 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $issues++;
             }
 
-            $this->add_log((string) ($note['message'] ?? ''), $severity);
+            $this->add_log((string) ($note['message'] ?? ''), $severity, (array) ($note[LogText::KEY] ?? []));
         }
 
         // XML-RPC
         $checks++;
         if (has_filter('xmlrpc_enabled', '__return_false')) {
-            $this->add_log(__('XML-RPC — disabled', 'forge12-security'), 'success');
+            $this->add_log(__('XML-RPC — disabled', 'forge12-security'), 'success', LogText::of('XML-RPC — disabled'));
         } else {
             $issues++;
-            $this->add_log(__('XML-RPC — enabled (consider disabling)', 'forge12-security'), 'warning');
+            $this->add_log(__('XML-RPC — enabled (consider disabling)', 'forge12-security'), 'warning', LogText::of('XML-RPC — enabled (consider disabling)'));
         }
 
         $this->state['steps']['server_state']['files'] = $checks;
@@ -4202,7 +4414,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $scanner_controller = $app->get_controller(ControllerScanner::class);
 
         if (!$scanner_controller) {
-            $this->add_log(__('Scanner controller not available', 'forge12-security'), 'error');
+            $this->add_log(__('Scanner controller not available', 'forge12-security'), 'error', LogText::of('Scanner controller not available'));
             $this->state['steps']['malware_scan']['status'] = 'error';
             $this->save_state();
             return;
@@ -4211,13 +4423,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $malware_scanner = $scanner_controller->get_extension('malware');
 
         if (!$malware_scanner) {
-            $this->add_log(__('Malware scanner not available', 'forge12-security'), 'error');
+            $this->add_log(__('Malware scanner not available', 'forge12-security'), 'error', LogText::of('Malware scanner not available'));
             $this->state['steps']['malware_scan']['status'] = 'error';
             $this->save_state();
             return;
         }
 
-        $this->add_log(__('Running malware signature scan...', 'forge12-security'));
+        $this->add_log(__('Running malware signature scan...', 'forge12-security'), 'info', LogText::of('Running malware signature scan...'));
         $this->save_state();
 
         $before = $this->count_suspicious_files();
@@ -4257,7 +4469,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     __('Malware scan paused at %s files — it will continue where it stopped.', 'forge12-security'),
                     number_format_i18n($this->malware_walk_progress())
                 ),
-                'info'
+                'info',
+                LogText::of('Malware scan paused at %s files — it will continue where it stopped.', [LogText::number($this->malware_walk_progress())])
             );
             $this->save_state();
             $this->pause_scan();
@@ -4284,15 +4497,16 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     count($unreadable),
                     implode(', ', array_slice($unreadable, 0, 10))
                 ),
-                'warning'
+                'warning',
+                LogText::plural('Malware scan not complete: %1$d directory could not be opened and its files were not checked: %2$s', 'Malware scan not complete: %1$d directories could not be opened and their files were not checked: %2$s', (int) count($unreadable), [count($unreadable), implode(', ', array_slice($unreadable, 0, 10))])
             );
         }
 
         if ($new_findings > 0) {
             /* translators: %d: number of suspicious files */
-            $this->add_log(sprintf(_n('Malware scan found %d suspicious file', 'Malware scan found %d suspicious files', (int) $new_findings, 'forge12-security'), $new_findings), 'warning');
+            $this->add_log(sprintf(_n('Malware scan found %d suspicious file', 'Malware scan found %d suspicious files', (int) $new_findings, 'forge12-security'), $new_findings), 'warning', LogText::plural('Malware scan found %d suspicious file', 'Malware scan found %d suspicious files', (int) $new_findings, [$new_findings]));
         } elseif (empty($unreadable)) {
-            $this->add_log(__('Malware scan — no threats detected', 'forge12-security'), 'success');
+            $this->add_log(__('Malware scan — no threats detected', 'forge12-security'), 'success', LogText::of('Malware scan — no threats detected'));
         }
 
         $this->complete_step('malware_scan');
@@ -4375,7 +4589,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             if (Extension_Scanner_Malware::RUN_DISABLED === $result) {
                 $this->add_log(
                     __('Malware scan made no progress and was left where it stood.', 'forge12-security'),
-                    'warning'
+                    'warning',
+                    LogText::of('Malware scan made no progress and was left where it stood.')
                 );
 
                 return true;
@@ -4398,13 +4613,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $db_scanner = $scanner_controller ? $scanner_controller->get_extension('database') : null;
 
         if (!$db_scanner) {
-            $this->add_log(__('Database scanner not available', 'forge12-security'), 'error');
+            $this->add_log(__('Database scanner not available', 'forge12-security'), 'error', LogText::of('Database scanner not available'));
             $this->state['steps']['content_safety']['status'] = 'error';
             $this->save_state();
             return;
         }
 
-        $this->add_log(__('Scanning posts, comments, and options for malicious content...', 'forge12-security'));
+        $this->add_log(__('Scanning posts, comments, and options for malicious content...', 'forge12-security'), 'info', LogText::of('Scanning posts, comments, and options for malicious content...'));
         $this->save_state();
 
         // Clear lock so the scanner runs even if recently executed via cron
@@ -4427,13 +4642,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['issues_found'] += $new_findings;
 
         /* translators: 1: number of posts, 2: number of comments */
-        $this->add_log(sprintf(__('Checked %1$s posts, %2$s comments', 'forge12-security'), number_format_i18n($post_count), number_format_i18n($comment_count)));
+        $this->add_log(sprintf(__('Checked %1$s posts, %2$s comments', 'forge12-security'), number_format_i18n($post_count), number_format_i18n($comment_count)), 'info', LogText::of('Checked %1$s posts, %2$s comments', [LogText::number($post_count), LogText::number($comment_count)]));
 
         if ($new_findings > 0) {
             /* translators: %d: number of findings */
-            $this->add_log(sprintf(_n('Content safety: %d finding', 'Content safety: %d findings', (int) $new_findings, 'forge12-security'), $new_findings), 'warning');
+            $this->add_log(sprintf(_n('Content safety: %d finding', 'Content safety: %d findings', (int) $new_findings, 'forge12-security'), $new_findings), 'warning', LogText::plural('Content safety: %d finding', 'Content safety: %d findings', (int) $new_findings, [$new_findings]));
         } else {
-            $this->add_log(__('Content safety — clean', 'forge12-security'), 'success');
+            $this->add_log(__('Content safety — clean', 'forge12-security'), 'success', LogText::of('Content safety — clean'));
         }
 
         $this->complete_step('content_safety');
@@ -4463,7 +4678,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $checked = 0;
 
         /* translators: %d: number of paths being checked */
-        $this->add_log(sprintf(_n('Checking %d sensitive path...', 'Checking %d sensitive paths...', count($sensitive_paths), 'forge12-security'), count($sensitive_paths)));
+        $this->add_log(sprintf(_n('Checking %d sensitive path...', 'Checking %d sensitive paths...', count($sensitive_paths), 'forge12-security'), count($sensitive_paths)), 'info', LogText::plural('Checking %d sensitive path...', 'Checking %d sensitive paths...', (int) count($sensitive_paths), [count($sensitive_paths)]));
         $this->save_state();
 
         // A request to this site itself, so the same rule as core's own
@@ -4493,7 +4708,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: 1: the reachable path, 2: what that path is */
                     sprintf(__('Publicly accessible: %1$s (%2$s)', 'forge12-security'), $path, $label),
-                    'warning'
+                    'warning',
+                    LogText::of('Publicly accessible: %1$s (%2$s)', [$path, $label])
                 );
             }
         }
@@ -4503,7 +4719,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['issues_found'] += $issues;
 
         if ($issues === 0) {
-            $this->add_log(__('No sensitive files publicly accessible — OK', 'forge12-security'), 'success');
+            $this->add_log(__('No sensitive files publicly accessible — OK', 'forge12-security'), 'success', LogText::of('No sensitive files publicly accessible — OK'));
         }
 
         $this->complete_step('public_files');
@@ -4519,7 +4735,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $admins = get_users(['role' => 'administrator', 'fields' => ['ID', 'user_login', 'user_pass', 'user_registered']]);
         /* translators: %d: number of administrator accounts */
-        $this->add_log(sprintf(_n('Checking %d administrator account...', 'Checking %d administrator accounts...', count($admins), 'forge12-security'), count($admins)));
+        $this->add_log(sprintf(_n('Checking %d administrator account...', 'Checking %d administrator accounts...', count($admins), 'forge12-security'), count($admins)), 'info', LogText::plural('Checking %d administrator account...', 'Checking %d administrator accounts...', (int) count($admins), [count($admins)]));
         $this->save_state();
 
         $issues = 0;
@@ -4533,7 +4749,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: the user login name */
                     sprintf(__('User "%s": password uses weak MD5 hash — must reset', 'forge12-security'), $user->user_login),
-                    'warning'
+                    'warning',
+                    LogText::of('User "%s": password uses weak MD5 hash — must reset', [$user->user_login])
                 );
                 continue;
             }
@@ -4548,7 +4765,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $this->add_log(
                         /* translators: %s: the user login name */
                         sprintf(__('User "%s": password may be older than 1 year — consider resetting', 'forge12-security'), $user->user_login),
-                        'warning'
+                        'warning',
+                        LogText::of('User "%s": password may be older than 1 year — consider resetting', [$user->user_login])
                     );
                 }
             } elseif ((time() - strtotime($last_set)) > 365 * DAY_IN_SECONDS) {
@@ -4556,7 +4774,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: the user login name */
                     sprintf(__('User "%s": password not changed in over 1 year', 'forge12-security'), $user->user_login),
-                    'warning'
+                    'warning',
+                    LogText::of('User "%s": password not changed in over 1 year', [$user->user_login])
                 );
             }
         }
@@ -4566,7 +4785,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['issues_found'] += $issues;
 
         if ($issues === 0) {
-            $this->add_log(__('All admin passwords — OK', 'forge12-security'), 'success');
+            $this->add_log(__('All admin passwords — OK', 'forge12-security'), 'success', LogText::of('All admin passwords — OK'));
         }
 
         $this->complete_step('password_strength');
@@ -4581,7 +4800,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $vuln_scanner = $scanner_controller ? $scanner_controller->get_extension('vulnerability') : null;
 
         if (!$vuln_scanner) {
-            $this->add_log(__('Vulnerability scanner not available', 'forge12-security'), 'error');
+            $this->add_log(__('Vulnerability scanner not available', 'forge12-security'), 'error', LogText::of('Vulnerability scanner not available'));
             $this->state['steps']['vulnerability']['status'] = 'error';
             $this->save_state();
             return;
@@ -4601,7 +4820,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             . sprintf(_n('%d plugin installed.', '%d plugins installed.', (int) $plugin_count, 'forge12-security'), $plugin_count)
             . ' '
             /* translators: %d: number of installed themes */
-            . sprintf(_n('%d theme installed.', '%d themes installed.', (int) $theme_count, 'forge12-security'), $theme_count)
+            . sprintf(_n('%d theme installed.', '%d themes installed.', (int) $theme_count, 'forge12-security'), $theme_count),
+            'info',
+            [
+                LogText::of('Checking WordPress core, plugins and themes for vulnerabilities...'),
+                LogText::plural('%d plugin installed.', '%d plugins installed.', (int) $plugin_count, [$plugin_count]),
+                LogText::plural('%d theme installed.', '%d themes installed.', (int) $theme_count, [$theme_count]),
+            ]
         );
         $this->save_state();
 
@@ -4619,14 +4844,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         if ($vulnerable > 0) {
             /* translators: %d: number of vulnerable plugins and themes */
-            $this->add_log(sprintf(_n('%d vulnerable plugin/theme found!', '%d vulnerable plugins/themes found!', (int) $vulnerable, 'forge12-security'), $vulnerable), 'warning');
+            $this->add_log(sprintf(_n('%d vulnerable plugin/theme found!', '%d vulnerable plugins/themes found!', (int) $vulnerable, 'forge12-security'), $vulnerable), 'warning', LogText::plural('%d vulnerable plugin/theme found!', '%d vulnerable plugins/themes found!', (int) $vulnerable, [$vulnerable]));
         }
         if ($outdated > 0) {
             /* translators: %d: number of outdated plugins and themes */
-            $this->add_log(sprintf(_n('%d outdated plugin/theme', '%d outdated plugins/themes', (int) $outdated, 'forge12-security'), $outdated), 'warning');
+            $this->add_log(sprintf(_n('%d outdated plugin/theme', '%d outdated plugins/themes', (int) $outdated, 'forge12-security'), $outdated), 'warning', LogText::plural('%d outdated plugin/theme', '%d outdated plugins/themes', (int) $outdated, [$outdated]));
         }
         if ($total_issues === 0) {
-            $this->add_log(__('All plugins and themes — up to date, no known vulnerabilities', 'forge12-security'), 'success');
+            $this->add_log(__('All plugins and themes — up to date, no known vulnerabilities', 'forge12-security'), 'success', LogText::of('All plugins and themes — up to date, no known vulnerabilities'));
         }
 
         $this->complete_step('vulnerability');
@@ -4639,7 +4864,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $issues = 0;
         $admins = get_users(['role' => 'administrator']);
         /* translators: %d: number of administrator accounts */
-        $this->add_log(sprintf(_n('Auditing %d administrator account...', 'Auditing %d administrator accounts...', count($admins), 'forge12-security'), count($admins)));
+        $this->add_log(sprintf(_n('Auditing %d administrator account...', 'Auditing %d administrator accounts...', count($admins), 'forge12-security'), count($admins)), 'info', LogText::plural('Auditing %d administrator account...', 'Auditing %d administrator accounts...', (int) count($admins), [count($admins)]));
         $this->save_state();
 
         $suspicious_names = ['admin', 'test', 'administrator', 'root', 'user', 'demo', 'guest', 'support', 'manager', 'superadmin', 'sysadmin', 'webmaster', 'backup', 'temp', 'default', 'system'];
@@ -4650,7 +4875,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: %s: the administrator login name */
                     sprintf(__('Suspicious admin username: "%s"', 'forge12-security'), $user->user_login),
-                    'warning'
+                    'warning',
+                    LogText::of('Suspicious admin username: "%s"', [$user->user_login])
                 );
             }
 
@@ -4660,7 +4886,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     /* translators: 1: the administrator login name, 2: the registration date */
                     sprintf(__('Recently created admin: "%1$s" (created %2$s)', 'forge12-security'), $user->user_login, $user->user_registered),
-                    'warning'
+                    'warning',
+                    LogText::of('Recently created admin: "%1$s" (created %2$s)', [$user->user_login, $user->user_registered])
                 );
             }
         }
@@ -4677,7 +4904,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $this->add_log(
                         /* translators: 1: the user login name, 2: the capability name */
                         sprintf(__('Non-admin "%1$s" has elevated capability: %2$s', 'forge12-security'), $user->user_login, $cap),
-                        'warning'
+                        'warning',
+                        LogText::of('Non-admin "%1$s" has elevated capability: %2$s', [$user->user_login, $cap])
                     );
                     break;
                 }
@@ -4689,7 +4917,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['issues_found'] += $issues;
 
         if ($issues === 0) {
-            $this->add_log(__('User audit — no suspicious accounts found', 'forge12-security'), 'success');
+            $this->add_log(__('User audit — no suspicious accounts found', 'forge12-security'), 'success', LogText::of('User audit — no suspicious accounts found'));
         }
 
         $this->complete_step('user_audit');
@@ -4721,7 +4949,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $known = $scanner_controller ? $scanner_controller->get_extension('known_hashes') : null;
 
         if (!$known) {
-            $this->add_log(__('Hash comparison not available', 'forge12-security'), 'error');
+            $this->add_log(__('Hash comparison not available', 'forge12-security'), 'error', LogText::of('Hash comparison not available'));
             $this->state['steps']['known_hashes']['status'] = 'error';
             $this->save_state();
             return;
@@ -4742,7 +4970,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $report['plugin'],
                     $file
                 );
-                $this->add_log($message, 'error');
+                $this->add_log($message, 'error', LogText::of('%1$s: %2$s does not match the file that was released.', [$report['plugin'], $file]));
                 do_action('forge12_security/log', 'own_file_modified', $message, 'critical', [
                     'file'   => $report['plugin'] . '/' . $file,
                     'plugin' => $report['plugin'],
@@ -4757,7 +4985,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     $report['plugin'],
                     $file
                 );
-                $this->add_log($message, 'error');
+                $this->add_log($message, 'error', LogText::of('%1$s: %2$s is a PHP file the release never contained.', [$report['plugin'], $file]));
                 do_action('forge12_security/log', 'own_file_unexpected', $message, 'critical', [
                     'file'   => $report['plugin'] . '/' . $file,
                     'plugin' => $report['plugin'],
@@ -4772,7 +5000,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                         $report['plugin'],
                         (int) $report['checked']
                     ),
-                    'success'
+                    'success',
+                    LogText::plural('%1$s matches its released contents (%2$d file).', '%1$s matches its released contents (%2$d files).', (int) $report['checked'], [$report['plugin'], (int) $report['checked']])
                 );
             }
         }
@@ -4782,7 +5011,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             // exactly like a step that examined everything and found nothing.
             $this->add_log(
                 __('No released checksum list found, so this plugin could not be checked against one. That is normal for a development checkout.', 'forge12-security'),
-                'warning'
+                'warning',
+                LogText::of('No released checksum list found, so this plugin could not be checked against one. That is normal for a development checkout.')
             );
         }
 
@@ -4797,7 +5027,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 __('%s has changed since this installation recorded it, and nobody publishes an original to compare it against.', 'forge12-security'),
                 $file
             );
-            $this->add_log($message, 'warning');
+            $this->add_log($message, 'warning', LogText::of('%s has changed since this installation recorded it, and nobody publishes an original to compare it against.', [$file]));
             // Nothing to compare against is not a statement about the file; the
             // malware scan reads the same file independently and has its own severity.
             do_action('forge12_security/log', 'unpublished_file_modified', $message, ReportLevel::severity('medium', 'high'), ['file' => $file]);
@@ -4815,7 +5045,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     _n('%d further changed file is not listed individually.', '%d further changed files are not listed individually.', (int) $hidden, 'forge12-security'),
                     $hidden
                 ),
-                'warning'
+                'warning',
+                LogText::plural('%d further changed file is not listed individually.', '%d further changed files are not listed individually.', (int) $hidden, [$hidden])
             );
         }
 
@@ -4824,7 +5055,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $this->state['issues_found'] += $issues;
 
         if (0 === $issues) {
-            $this->add_log(__('Unpublished files — everything matches the hash recorded for it', 'forge12-security'), 'success');
+            $this->add_log(__('Unpublished files — everything matches the hash recorded for it', 'forge12-security'), 'success', LogText::of('Unpublished files — everything matches the hash recorded for it'));
         }
 
         $this->complete_step('known_hashes');
@@ -4839,13 +5070,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $persistence = $scanner_controller ? $scanner_controller->get_extension('persistence') : null;
 
         if (!$persistence) {
-            $this->add_log(__('Persistence scanner not available', 'forge12-security'), 'error');
+            $this->add_log(__('Persistence scanner not available', 'forge12-security'), 'error', LogText::of('Persistence scanner not available'));
             $this->state['steps']['persistence']['status'] = 'error';
             $this->save_state();
             return;
         }
 
-        $this->add_log(__('Checking scheduled events, drop-ins and removed files...', 'forge12-security'));
+        $this->add_log(__('Checking scheduled events, drop-ins and removed files...', 'forge12-security'), 'info', LogText::of('Checking scheduled events, drop-ins and removed files...'));
         $this->save_state();
 
         $report = $persistence->run_audit();
@@ -4898,7 +5129,8 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     /* translators: %d: number of scheduled events with no callback */
                     _n('%d scheduled event has no code listening to it — usually a leftover from a removed plugin.', '%d scheduled events have no code listening to them — usually leftovers from removed plugins.', (int) $orphans, 'forge12-security'),
                     $orphans
-                )
+                ),
+                'info', LogText::plural('%d scheduled event has no code listening to it — usually a leftover from a removed plugin.', '%d scheduled events have no code listening to them — usually leftovers from removed plugins.', (int) $orphans, [$orphans])
             );
         }
 
@@ -4917,7 +5149,10 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $checked_system
                     ? __('Persistence — nothing scheduled, installed or returned that should not be', 'forge12-security')
                     : __('Persistence — nothing found in WordPress. The server\'s own schedule could not be read and remains unknown.', 'forge12-security'),
-                $checked_system ? 'success' : 'warning'
+                $checked_system ? 'success' : 'warning',
+                $checked_system
+                    ? LogText::of('Persistence — nothing scheduled, installed or returned that should not be')
+                    : LogText::of('Persistence — nothing found in WordPress. The server\'s own schedule could not be read and remains unknown.')
             );
         }
 

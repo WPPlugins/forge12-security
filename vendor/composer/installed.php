@@ -5,7 +5,7 @@
         'type' => 'wordpress-plugin',
         'install_path' => __DIR__ . '/../../',
         'aliases' => array(),
-        'reference' => '95102b507fd98c820ebf067456330d584b3cfaac',
+        'reference' => '45ae9b73136e6eaa6f0c8c5508f9f0f07b109de0',
         'name' => 'forge12/f12-security',
         'dev' => false,
     ),
@@ -16,7 +16,7 @@
             'type' => 'wordpress-plugin',
             'install_path' => __DIR__ . '/../../',
             'aliases' => array(),
-            'reference' => '95102b507fd98c820ebf067456330d584b3cfaac',
+            'reference' => '45ae9b73136e6eaa6f0c8c5508f9f0f07b109de0',
             'dev_requirement' => false,
         ),
         'jaybizzle/crawler-detect' => array(

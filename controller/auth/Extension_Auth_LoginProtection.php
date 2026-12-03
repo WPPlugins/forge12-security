@@ -576,6 +576,22 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
     }
 
     /**
+     * Whether a sign-in name belongs to an account on this site.
+     *
+     * @param string $username The submitted user name or email address.
+     * @return bool
+     * @since  3.11.6
+     */
+    private function account_exists(string $username): bool
+    {
+        if ('' === trim($username)) {
+            return false;
+        }
+
+        return false !== get_user_by('login', $username) || false !== get_user_by('email', $username);
+    }
+
+    /**
      * Record a failed login attempt and trigger lockout if threshold is exceeded.
      *
      * @param string          $username The username that failed authentication.
@@ -635,13 +651,31 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         }
 
         if ($attempts >= $max || $unknown_user) {
-            set_transient('f12sec_login_locked_' . $ip_hash, true, $this->get_lockout_duration());
+            $duration = $this->get_lockout_duration();
+            set_transient('f12sec_login_locked_' . $ip_hash, true, $duration);
+
+            // What the alert mail needs to tell a real user locked out from an
+            // attacker guessing names: the name tried, whether that account
+            // exists, and until when. The network part of the address is added
+            // by the log itself, and only where the operator left that on.
+            // A name that is no account is not kept: it may well be a password
+            // typed into the wrong field. Such a lockout is only counted.
+            $exists = !$unknown_user && $this->account_exists($username);
+            $lock   = [
+                'account_exists' => $exists,
+                'locked_until'   => time() + $duration,
+                'duration'       => $duration,
+            ];
+
+            if ($exists) {
+                $lock = ['username' => mb_substr(sanitize_user($username), 0, 60)] + $lock;
+            }
 
             if ($unknown_user) {
-                do_action('forge12_security/log', 'login_locked', __('IP locked on the first attempt: the username does not exist', 'forge12-security'), 'high', [LogText::KEY => LogText::of('IP locked on the first attempt: the username does not exist')]);
+                do_action('forge12_security/log', 'login_locked', __('IP locked on the first attempt: the username does not exist', 'forge12-security'), 'high', [LogText::KEY => LogText::of('IP locked on the first attempt: the username does not exist')] + $lock);
             } else {
                 /* translators: %d: number of failed attempts */
-                do_action('forge12_security/log', 'login_locked', sprintf(_n('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, 'forge12-security'), $attempts), 'high', [LogText::KEY => LogText::plural('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, [$attempts])]);
+                do_action('forge12_security/log', 'login_locked', sprintf(_n('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, 'forge12-security'), $attempts), 'high', [LogText::KEY => LogText::plural('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, [$attempts])] + $lock);
             }
 
             // The address is not put on the block list. Until the lockout ends, or the

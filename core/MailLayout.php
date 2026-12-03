@@ -47,15 +47,24 @@ final class MailLayout
      * @param string                                                 $content  Body, built from the methods below.
      * @param string                                                 $unsub    Unsubscribe URL, or ''.
      * @param string                                                 $unsub_label Text of that link.
+     * @param string                                                 $lang     Language tag such as de-DE; '' for the language the texts are in now.
+     * @param string                                                 $preheader Line the inbox shows next to the subject, plain text; '' for none.
      * @return string
      */
-    public static function page(array $brand, string $title, string $subtitle, string $content, string $unsub = '', string $unsub_label = ''): string
+    public static function page(array $brand, string $title, string $subtitle, string $content, string $unsub = '', string $unsub_label = '', string $lang = '', string $preheader = ''): string
     {
+        // Hidden, so only the inbox preview shows it. Without it the preview
+        // repeats the brand and the headline, which the subject already has.
+        $preview = '' === $preheader
+            ? ''
+            : '<div style="display:none;max-height:0;overflow:hidden;mso-hide:all;font-size:1px;line-height:1px;color:#f0f2f5;">' . esc_html($preheader) . '</div>';
+
         $logo = '' === $brand['logo_url']
             ? ''
             : '<img src="' . esc_url($brand['logo_url']) . '" alt="' . esc_attr($brand['name']) . '" height="40" style="display:block;border:0;max-height:40px;max-width:220px;margin:0 0 8px 0;">';
 
-        $footer = '<span style="color:#8c8f94;">' . esc_html($brand['footer']) . '</span>';
+        // #646970 rather than the lighter grey this had: 5:1 on white instead of 3.4:1.
+        $footer = '<span style="color:' . self::MUTED . ';">' . esc_html($brand['footer']) . '</span>';
 
         if ('' !== $unsub) {
             $footer .= '<br><a href="' . esc_url($unsub) . '" style="color:#646970;text-decoration:underline;">' . esc_html($unsub_label) . '</a>';
@@ -63,8 +72,13 @@ final class MailLayout
 
         $w = (string) self::WIDTH;
 
-        return '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' . esc_html($title) . '</title></head>'
+        return '<!DOCTYPE html><html lang="' . esc_attr('' !== $lang ? $lang : self::lang()) . '"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            // The colours are chosen for a light page. A mail program that
+            // darkens it on its own inverts some of them and not others.
+            . '<meta name="color-scheme" content="light"><meta name="supported-color-schemes" content="light">'
+            . '<title>' . esc_html($title) . '</title></head>'
             . '<body style="margin:0;padding:0;background-color:#f0f2f5;" bgcolor="#f0f2f5">'
+            . $preview
             . '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="#f0f2f5" style="background-color:#f0f2f5;"><tr><td align="center" style="padding:20px 10px;">'
             . '<table role="presentation" width="' . $w . '" cellpadding="0" cellspacing="0" border="0" bgcolor="#ffffff" style="width:100%;max-width:' . $w . 'px;background-color:#ffffff;border:1px solid #e0e3e7;">'
             . '<tr><td bgcolor="' . self::BRAND . '" style="background-color:' . self::BRAND . ';padding:22px 28px;font-family:' . self::FONT . ';color:#ffffff;">'
@@ -74,7 +88,7 @@ final class MailLayout
             . ('' !== $subtitle ? '<div style="font-size:13px;line-height:18px;color:#c9d6e6;padding-top:6px;">' . esc_html($subtitle) . '</div>' : '')
             . '</td></tr>'
             . '<tr><td style="padding:24px 28px 8px 28px;font-family:' . self::FONT . ';font-size:14px;line-height:21px;color:' . self::INK . ';">' . $content . '</td></tr>'
-            . '<tr><td align="center" style="padding:18px 28px 24px 28px;border-top:1px solid #eceef0;font-family:' . self::FONT . ';font-size:12px;line-height:18px;color:#8c8f94;">' . $footer . '</td></tr>'
+            . '<tr><td align="center" style="padding:18px 28px 24px 28px;border-top:1px solid #eceef0;font-family:' . self::FONT . ';font-size:12px;line-height:18px;color:' . self::MUTED . ';">' . $footer . '</td></tr>'
             . '</table></td></tr></table></body></html>';
     }
 
@@ -87,6 +101,17 @@ final class MailLayout
     public static function heading(string $text): string
     {
         return '<div style="font-family:' . self::FONT . ';font-size:16px;line-height:22px;font-weight:bold;color:' . self::INK . ';padding:22px 0 8px 0;">' . esc_html($text) . '</div>';
+    }
+
+    /**
+     * A small grey heading, for a part that ranks below the severity groups.
+     *
+     * @param string $text Plain text.
+     * @return string
+     */
+    public static function minor_heading(string $text): string
+    {
+        return '<div style="font-family:' . self::FONT . ';font-size:13px;line-height:18px;font-weight:bold;color:' . self::MUTED . ';padding:18px 0 4px 0;">' . esc_html($text) . '</div>';
     }
 
     /**
@@ -174,14 +199,126 @@ final class MailLayout
      *
      * @param string $url   Where it leads.
      * @param string $label Plain text.
+     * @param string $style 'primary' (blue) or 'secondary' (outlined grey, for a way out that is not the point of the mail).
      * @return string
      */
-    public static function button(string $url, string $label): string
+    public static function button(string $url, string $label, string $style = 'primary'): string
     {
+        if ('secondary' === $style) {
+            return '<table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" style="margin:14px auto 6px auto;"><tr>'
+                . '<td align="center" bgcolor="#ffffff" style="background-color:#ffffff;border:1px solid #c3c4c7;padding:8px 20px;">'
+                . '<a href="' . esc_url($url) . '" style="font-family:' . self::FONT . ';font-size:13px;line-height:18px;color:#50575e;text-decoration:none;display:inline-block;">' . esc_html($label) . '</a>'
+                . '</td></tr></table>';
+        }
+
         return '<table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" style="margin:22px auto 14px auto;"><tr>'
             . '<td align="center" bgcolor="#2271b1" style="background-color:#2271b1;padding:11px 26px;">'
             . '<a href="' . esc_url($url) . '" style="font-family:' . self::FONT . ';font-size:14px;line-height:20px;font-weight:bold;color:#ffffff;text-decoration:none;display:inline-block;">' . esc_html($label) . '</a>'
             . '</td></tr></table>';
+    }
+
+    /**
+     * A plain text link on a line of its own.
+     *
+     * @param string $url   Where it leads.
+     * @param string $label Plain text.
+     * @return string
+     */
+    public static function text_link(string $url, string $label): string
+    {
+        return '<div style="font-family:' . self::FONT . ';font-size:13px;line-height:19px;padding:2px 0 6px 0;">'
+            . '<a href="' . esc_url($url) . '" style="color:#2271b1;text-decoration:underline;">' . esc_html($label) . '</a></div>';
+    }
+
+    /**
+     * A thin line between parts of the body.
+     *
+     * @return string
+     */
+    public static function divider(): string
+    {
+        return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 4px 0;"><tr><td style="border-top:1px solid #dcdcde;font-size:0;line-height:0;">&nbsp;</td></tr></table>';
+    }
+
+    /**
+     * A group of findings of one severity: a bar, the word, and the rows.
+     *
+     * One block, so the colour and the word can never say different things.
+     * The word carries the meaning; the colour only repeats it (WCAG 1.4.1).
+     * Red belongs to "critical" and to nothing else.
+     *
+     * @param string $level     critical, high, medium or low.
+     * @param string $title     Plain text, such as "Critical — 1 finding".
+     * @param string $rows_html Rows built with finding().
+     * @return string
+     */
+    public static function severity_group(string $level, string $title, string $rows_html): string
+    {
+        $colours = [
+            'critical' => ['#d63638', '#8a2424', '#fcf0f1'],
+            'high'     => ['#b26200', '#6e3d00', '#fcf5e8'],
+        ];
+
+        [$bar, $ink, $bg] = $colours[$level] ?? ['#646970', self::INK, '#f6f7f7'];
+
+        return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="margin:18px 0 6px 0;"><tr>'
+            . '<td width="4" bgcolor="' . $bar . '" style="background-color:' . $bar . ';font-size:0;line-height:0;">&nbsp;</td>'
+            . '<td bgcolor="' . $bg . '" style="background-color:' . $bg . ';padding:8px 14px;font-family:' . self::FONT . ';font-size:13px;line-height:18px;font-weight:bold;color:' . $ink . ';">' . esc_html($title) . '</td>'
+            . '</tr></table>'
+            . $rows_html;
+    }
+
+    /**
+     * One finding: what, where, what was done, what to do, where to look.
+     *
+     * @param array{label: string, subject: string, mono: bool, lines: string[], done: string, next: string, links: array<int, array{url: string, label: string}>} $f The row, plain text.
+     * @return string
+     */
+    public static function finding(array $f): string
+    {
+        $subject_face = !empty($f['mono']) ? "font-family:Consolas,Menlo,'Courier New',monospace;" : 'font-family:' . self::FONT . ';';
+
+        $html = '<div style="font-family:' . self::FONT . ';font-size:15px;line-height:21px;font-weight:bold;color:' . self::INK . ';">' . esc_html((string) $f['label']) . '</div>';
+
+        if ('' !== (string) $f['subject']) {
+            $html .= '<div style="' . $subject_face . 'font-size:13px;line-height:19px;color:' . self::INK . ';word-break:break-all;">' . esc_html((string) $f['subject']) . '</div>';
+        }
+
+        foreach ((array) ($f['lines'] ?? []) as $line) {
+            $html .= '<div style="font-family:' . self::FONT . ';font-size:13px;line-height:19px;color:' . self::MUTED . ';">' . esc_html((string) $line) . '</div>';
+        }
+
+        foreach (['done', 'next'] as $key) {
+            if ('' !== (string) ($f[$key] ?? '')) {
+                $html .= '<div style="font-family:' . self::FONT . ';font-size:13px;line-height:19px;color:' . self::INK . ';padding-top:4px;">' . esc_html((string) $f[$key]) . '</div>';
+            }
+        }
+
+        $links = [];
+        foreach ((array) ($f['links'] ?? []) as $link) {
+            $links[] = '<a href="' . esc_url((string) $link['url']) . '" style="color:#2271b1;text-decoration:underline;">' . esc_html((string) $link['label']) . '</a>';
+        }
+
+        if (!empty($links)) {
+            $html .= '<div style="font-family:' . self::FONT . ';font-size:13px;line-height:19px;padding-top:4px;">' . implode(' &middot; ', $links) . '</div>';
+        }
+
+        return '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr><td style="padding:10px 0 12px 18px;border-bottom:1px solid #eceef0;">' . $html . '</td></tr></table>';
+    }
+
+    /**
+     * The language the texts are in right now, as an HTML language tag.
+     *
+     * The mail used to say lang="en" whatever it was written in, so a screen
+     * reader read a German alert with English pronunciation.
+     *
+     * @return string Such as de-DE.
+     */
+    public static function lang(): string
+    {
+        $locale = function_exists('is_locale_switched') && is_locale_switched() ? get_locale() : determine_locale();
+
+        return str_replace('_', '-', '' !== (string) $locale ? (string) $locale : 'en_US');
     }
 
     /**

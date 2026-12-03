@@ -201,6 +201,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                         ? __('Network part of the address (for example 203.0.113.0/24), beside refused requests and failed sign-ins', 'forge12-security')
                         : null,
                     __('WordPress user ID, where the event involved a logged-in user', 'forge12-security'),
+                    __('At a sign-in lockout: the user name that was tried and whether such an account exists. The alert mail to the addresses entered under Notifications names both, and the address only as its network part, where that is stored.', 'forge12-security'),
                     __('Event type, severity and a description of what happened', 'forge12-security'),
                     __('Date and time', 'forge12-security'),
                 ])),
@@ -954,7 +955,8 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'security_log' => sprintf('Sicherheitsprotokoll (IP-Adresse, ggf. Benutzerkennung, Ereignis): automatische Löschung nach %d Tagen.', $log_days)
                     . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
                         ? ' Neben abgewiesenen Anfragen und fehlgeschlagenen Anmeldungen wird der Netzabschnitt der Adresse (IPv4 bis zur dritten Stelle, IPv6 die ersten drei Gruppen) gespeichert; er bezeichnet kein einzelnes Gerät.'
-                        : ''),
+                        : '')
+                    . ' Bei einer Anmeldesperre werden der versuchte Benutzername und die Angabe, ob ein solches Konto besteht, gespeichert; die Sicherheitsmeldung per E-Mail an die von uns eingetragenen Empfänger nennt beides, die Adresse höchstens als Netzabschnitt.',
                 'ip_blocks'    => 'IP-Sperren (IP-Adresse, Grund, Länderkennung): befristete Sperren werden mit Ablauf automatisch gelöscht; manuell gesetzte Sperren bestehen, bis sie aufgehoben werden.',
                 'live_traffic' => sprintf('Zugriffsanzeige (IP-Adresse, aufgerufene Adresse, Browserkennung, Herkunftsseite, ggf. Benutzerkennung, Land): automatische Löschung nach %d Stunden.', $traffic_hours),
                 'rate_limits'  => 'Anfragebegrenzung (IP-Adresse als Hashwert, Zähler): wird mit Ablauf des jeweiligen Zeitfensters verworfen, eine darüber hinausgehende Speicherung findet nicht statt.',
@@ -978,7 +980,8 @@ class Extension_REST_Privacy extends BaseControllerComponent
             'security_log' => sprintf('Security log (IP address, user ID where applicable, event): deleted automatically after %d days.', $log_days)
                 . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
                     ? ' Beside refused requests and failed sign-ins the network part of the address (IPv4 up to the third number, IPv6 the first three groups) is stored; it does not identify a single device.'
-                    : ''),
+                    : '')
+                . ' At a sign-in lockout the user name that was tried and whether such an account exists are stored; the security alert sent by e-mail to the recipients we entered names both, and the address at most as its network part.',
             'ip_blocks'    => 'IP blocks (IP address, reason, country code): a temporary block is deleted when it expires; a block placed by hand stays until it is lifted.',
             'live_traffic' => sprintf('Request view (IP address, requested URL, browser identification, referring page, user ID where applicable, country): deleted automatically after %d hours.', $traffic_hours),
             'rate_limits'  => 'Rate limiting (IP address as a hash, counter): discarded once the time window has passed; nothing is retained beyond it.',

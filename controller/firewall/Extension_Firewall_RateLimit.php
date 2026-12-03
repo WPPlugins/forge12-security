@@ -242,11 +242,11 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 do_action('forge12_security/log', 'rate_throttled', sprintf(
                     /* translators: 1: endpoint type, 2: request count, 3: threshold */
                     _n('Rate throttled: %1$s endpoint (%2$d request, limit %3$d)', 'Rate throttled: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
-                    $endpoint_type,
+                    self::endpoint_label($endpoint_type),
                     $count,
                     $threshold
                 ), 'info', [
-                    LogText::KEY    => LogText::plural('Rate throttled: %1$s endpoint (%2$d request, limit %3$d)', 'Rate throttled: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [$endpoint_type, $count, $threshold]),
+                    LogText::KEY    => LogText::plural('Rate throttled: %1$s endpoint (%2$d request, limit %3$d)', 'Rate throttled: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [LogText::term($endpoint_type, 'rate limit endpoint'), $count, $threshold]),
                     'endpoint_type' => $endpoint_type,
                     'visitor_type'  => $visitor_type,
                     'count'         => $count,
@@ -283,11 +283,11 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             do_action('forge12_security/log', 'rate_limited', sprintf(
                 /* translators: 1: endpoint type, 2: request count, 3: threshold */
                 _n('Rate limit exceeded: %1$s endpoint (%2$d request, limit %3$d)', 'Rate limit exceeded: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
-                $endpoint_type,
+                self::endpoint_label($endpoint_type),
                 $count,
                 $threshold
             ), 'warning', [
-                LogText::KEY    => LogText::plural('Rate limit exceeded: %1$s endpoint (%2$d request, limit %3$d)', 'Rate limit exceeded: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [$endpoint_type, $count, $threshold]),
+                LogText::KEY    => LogText::plural('Rate limit exceeded: %1$s endpoint (%2$d request, limit %3$d)', 'Rate limit exceeded: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [LogText::term($endpoint_type, 'rate limit endpoint'), $count, $threshold]),
                 'endpoint_type' => $endpoint_type,
                 'visitor_type'  => $visitor_type,
                 'count'         => $count,
@@ -703,6 +703,31 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         }
 
         return 'general';
+    }
+
+    /**
+     * The endpoint kind as a word for the log, in the current language.
+     *
+     * The log row keeps the key as a LogText term with the same context, so a
+     * reader in another language sees it translated as well. These literals are
+     * what the extractor finds for it.
+     *
+     * @param string $endpoint_type One of 'login', 'rest', or 'general'.
+     * @return string The word to show.
+     * @since  3.11.5
+     */
+    private static function endpoint_label(string $endpoint_type): string
+    {
+        switch ($endpoint_type) {
+            case 'login':
+                return _x('login', 'rate limit endpoint', 'forge12-security');
+            case 'rest':
+                return _x('rest', 'rate limit endpoint', 'forge12-security');
+            case 'general':
+                return _x('general', 'rate limit endpoint', 'forge12-security');
+        }
+
+        return $endpoint_type;
     }
 
     /**

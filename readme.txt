@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.5
+Stable tag: 3.11.6
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -271,37 +271,22 @@ nothing is fetched. Each operator's own terms and privacy policy apply:
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
-= 3.11.5 =
-A security release: a full review of the plugin closed gaps in login protection, the firewall, the scanner and the REST interface. Several defaults behave differently; read "Changed" first.
+= 3.11.6 =
+Alert emails rebuilt as one clear report, and fewer of them.
 
-* Changed: AI crawlers and assistants on the service allowlist (OpenAI, Anthropic, Perplexity, Google, Bing, DuckDuckGo, Apple) are now exempt from the rate limit only. Cloudflare is no longer offered there, and its address list is no longer downloaded: visitors behind Cloudflare are recognised from the list that ships with the plugin. The firewall rules, the Vulnerability Shield and the user API hardening apply to them like to any visitor. Only WordPress.com (Jetpack) and UptimeRobot keep the full exemption.
-* Changed: the address lists of the crawler operators are fetched without your site's address in the user agent. A new setting adds it for operators who want to know who is fetching.
-* Changed: a visitor who leaves the challenge unanswered three times is let through only for ordinary page views, never after a honeypot hit or a forged crawler name. A new setting chooses instead to keep checking or to lock the visitor out for a while.
-* Changed: IPv6 addresses are counted and blocked per /64 network, by the rate limit, the block list and when blocking by hand. Your own address and network can no longer be blocked from the log or from Live Traffic.
-* Changed: Cloudflare's visitor address is trusted only from Cloudflare's own addresses, and X-Real-IP only from proxies listed under Trusted Proxies. If your site sits behind a local proxy that sends only X-Real-IP, a notice in the dashboard names the proxy and adds it to Trusted Proxies with one click. A system cron without the WordPress token now passes the firewall like any other request.
-* Changed: on a multisite network, every settings page and REST route of the plugin needs a network administrator.
-* Changed: HSTS with includeSubDomains is sent only when its own switch is on.
-* Changed: only high and critical findings put a file on the block list automatically. Medium and low ones are reported, except shells, backdoors, uploaders, droppers, miners and hidden code.
-* Fixed: the scheduled file scan could go missing after activation or a reset and then never ran again. It is now planned again on the next request, and the first scan after activation starts half an hour later.
-* Fixed: the hidden login address, the REST route block, the user enumeration block and the Vulnerability Shield could be bypassed with an encoded, doubled or differently cased path. They now compare the path WordPress resolves.
-* Fixed: failed logins are counted per account and atomically, so parallel attempts no longer slip past the limit, and a successful login no longer lifts a lock. Wrong two-factor codes are limited per account, and a recovery code can be used only once.
-* Fixed: the second login step with two-factor authentication now runs the other login checks of WordPress and other plugins.
-* Fixed: SilentShield blocks also apply to REST requests and to the login form, and a missing check token is refused once the script was loaded.
-* Fixed: the firewall rules now see values in JSON and form bodies, a honeypot hit no longer ends the rule check, and the upload check knows .phar, .htaccess and .user.ini.
-* Fixed: learned firewall exceptions apply to a path and are no longer created by a single visitor repeating a request.
-* Fixed: an invalid line in the IP allowlist matched every address. Such lines are now refused when saving.
-* Fixed: quarantine and delete refuse entry points such as wp-config.php and core files that WordPress.org publishes unchanged.
-* Fixed: the file view and the findings export no longer show credentials from wp-config.php, and leave out .env files and database dumps.
-* Fixed: the rule feed's stop switch and expiry date take effect.
-* Fixed: the quarantine and data folders are protected without writing a PHP file, also on Apache 2.4.
-* Fixed: Live Traffic removes secret query parameters before storing them, and CSV exports neutralise cells that a spreadsheet would run as a formula.
-* Fixed: unsubscribing from alert mails asks first and works only by button or one-click, so a link scanner can no longer unsubscribe you.
-* Fixed: personal data export and erasure now cover Live Traffic, help requests and log lines; erasure pseudonymises the log.
-* Fixed: settings export masks all credentials, and an import no longer deletes them.
-* Fixed: deactivating and uninstalling remove all scheduled tasks and the whole uploads protection block.
-* Fixed: on sites where WordPress cron runs rarely, the rate limit table could grow by thousands of rows between two clean-ups. Expired entries are now also removed while requests are counted.
+* Changed: alert emails are one report sorted by severity. Each entry says what was found, what the plugin already did and what to do next, and every email carries a plain text part. When there is only one entry, the subject names it.
+* New: under Settings you choose from four levels which findings and events are emailed: critical only, critical and high (the default), down to medium, or all. A scan that stopped before it finished is always reported.
+* New: a lockout of an existing account is emailed at once as "Possibly a real user locked out", with when it ends and a link to the place in the admin where it can be lifted. Lockouts for user names that do not exist are only counted.
+* Changed: a finding that was already reported and has not changed is no longer emailed again after every scan; the email counts it instead. A changed file, a new rule or a higher severity is reported again.
+* Changed: the scan email says what the scan did with a file, such as putting it on the block list, instead of a second email for the same file.
+* Changed: a sign-in lockout keeps the attempted user name only when the account exists, so a password typed into the name field is not stored.
+* Fixed: entries of the scan log, the step names of a scan and rate limit events appear in the language of the person reading them.
+* Fixed: copies of wp-config.php that some hosts place in the site root for WP-CLI (.wp-config.wp-cli.php) are reported as medium instead of critical and are no longer blocked, as long as they contain nothing but settings.
 
 == Upgrade Notice ==
+
+= 3.11.6 =
+Alert emails are now one report sorted by severity, and an unchanged finding is no longer emailed after every scan. Choose how much is emailed under Settings.
 
 = 3.11.5 =
 Security release. AI crawlers on the service allowlist are now checked by the firewall, IPv6 is blocked per /64, and several protections could be bypassed before. Read the changelog before updating.

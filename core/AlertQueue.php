@@ -45,10 +45,15 @@ class AlertQueue
     private const HOLD_TRANSIENT = 'f12sec_alert_hold';
 
     /**
+     * How many known findings are told apart. Past this they are not counted further.
+     */
+    private const MAX_KNOWN = 500;
+
+    /**
      * Add one event to the queue.
      *
      * @param string $event_type  The event type identifier.
-     * @param string $severity    info, warning, high or critical.
+     * @param string $severity    info, low, medium, warning, high or critical.
      * @param string $description Human-readable description.
      * @param array  $details     Optional additional detail.
      * @return void
@@ -141,7 +146,9 @@ class AlertQueue
      */
     public static function group(array $events): array
     {
-        $order  = ['info' => 0, 'warning' => 1, 'high' => 2, 'critical' => 3];
+        // medium and low were missing here, so they ranked as information and
+        // an unpublished core file logged as medium was sorted below it.
+        $order  = AlertLabels::RANK;
         $groups = [];
 
         foreach ($events as $event) {
@@ -172,6 +179,126 @@ class AlertQueue
         });
 
         return $groups;
+    }
+
+    /**
+     * Count a finding that an earlier mail already reported.
+     *
+     * Never a reason to send: it opens no batch and books no flush. The next
+     * mail that goes out anyway says how many there were, so "nothing new"
+     * does not read as "nothing there". Counted by fingerprint, so the same
+     * finding reported twice is one.
+     *
+     * @param string $fingerprint Identifies the finding.
+     * @return void
+     * @since 3.11.6
+     */
+    public static function add_known(string $fingerprint): void
+    {
+        $queue = self::read();
+        $known = (array) ($queue['known'] ?? []);
+
+        if (isset($known[$fingerprint]) || count($known) >= self::MAX_KNOWN) {
+            return;
+        }
+
+        $known[$fingerprint] = 1;
+        $queue['known']      = $known;
+
+        self::write($queue);
+    }
+
+    /**
+     * Keep what a finished scan says about itself, for the next mail's header.
+     *
+     * Context, not news: it opens no batch. A newer one of the same type
+     * replaces the older.
+     *
+     * @param string $event_type file_scan_completed and the like.
+     * @param array  $details    The event details.
+     * @return void
+     * @since 3.11.6
+     */
+    public static function add_context(string $event_type, array $details): void
+    {
+        $queue = self::read();
+
+        $queue['context']              = (array) ($queue['context'] ?? []);
+        $queue['context'][$event_type] = ['details' => $details, 'time' => time()];
+
+        self::write($queue);
+    }
+
+    /**
+     * Count something that is noise one by one and worth one line as a number.
+     *
+     * Opens no batch either.
+     *
+     * @param string $key What is counted.
+     * @return void
+     * @since 3.11.6
+     */
+    public static function add_counter(string $key): void
+    {
+        $queue    = self::read();
+        $counters = (array) ($queue['counters'] ?? []);
+
+        if (!isset($counters[$key]) || !is_array($counters[$key])) {
+            $counters[$key] = ['count' => 0, 'since' => time()];
+        }
+
+        $counters[$key]['count'] = (int) ($counters[$key]['count'] ?? 0) + 1;
+        $queue['counters']       = $counters;
+
+        self::write($queue);
+    }
+
+    /**
+     * Note when a scan began, once per scan.
+     *
+     * The scan announces itself again on every continuation; only the first
+     * announcement is its start.
+     *
+     * @return void
+     * @since 3.11.6
+     */
+    public static function mark_scan_started(): void
+    {
+        $queue = self::read();
+
+        if (!empty($queue['scan_started'])) {
+            return;
+        }
+
+        $queue['scan_started'] = time();
+
+        self::write($queue);
+    }
+
+    /**
+     * Throw away what only describes a batch, when the batch has nothing to say.
+     *
+     * A scan that found only known things leaves its summary and its count of
+     * known findings behind. Shown in a later mail they would describe a scan
+     * that mail is not about. Counters stay: they are noise counted over
+     * time, not part of one scan.
+     *
+     * @return void
+     * @since 3.11.6
+     */
+    public static function discard_context(): void
+    {
+        $queue = self::read();
+
+        unset($queue['context'], $queue['known'], $queue['scan_started']);
+
+        if (empty($queue['events']) && empty($queue['overflow']) && empty($queue['counters'])) {
+            delete_option(self::OPTION);
+
+            return;
+        }
+
+        self::write($queue);
     }
 
     /**

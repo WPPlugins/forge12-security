@@ -325,6 +325,7 @@ class CronHealth
      *     @type string    $state          good, ok, unknown, warning or critical.
      *     @type string    $severity       success, info, warning or error — for the scan log.
      *     @type string    $summary        One sentence naming the state.
+     *     @type array     $summary_i18n   The summary as LogText keeps it, for the scan log.
      *     @type bool|null $healthy        Whether cron fires; null while unproven.
      *     @type string    $mechanism      external, alternate or wp.
      *     @type int|null  $last_beat      Unix time of the last heartbeat.
@@ -333,7 +334,7 @@ class CronHealth
      *     @type int       $overdue_events How many other events are stuck.
      *     @type array     $overdue_hooks  The first few of their names.
      *     @type array     $constants      The wp-config switches involved.
-     *     @type array     $notes          Extra sentences, worst first.
+     *     @type array     $notes          Extra sentences, worst first: severity, message and i18n (LogText).
      * }
      * @since 3.3.34
      */
@@ -626,6 +627,7 @@ class CronHealth
                     $broken,
                     $first
                 );
+                $report['summary_i18n'] = LogText::plural('WP-Cron cannot get past %1$d broken entry in its schedule, "%2$s": a run that reaches it ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only this entry; WordPress creates its own events again by itself.', 'WP-Cron cannot get past %1$d broken entries in its schedule, the first being "%2$s": a run that reaches one ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only these entries; WordPress creates its own events again by itself.', $broken, [$broken, $first]);
             }
         } elseif ($broken > 0) {
             $report['notes'][] = [
@@ -635,6 +637,7 @@ class CronHealth
                     _n('%d entry in the WP-Cron schedule cannot be run and will end any run that reaches it. It can be removed from the cron notice or the diagnostics.', '%d entries in the WP-Cron schedule cannot be run and will end any run that reaches them. They can be removed from the cron notice or the diagnostics.', $broken, 'forge12-security'),
                     $broken
                 ),
+                LogText::KEY => LogText::plural('%d entry in the WP-Cron schedule cannot be run and will end any run that reaches it. It can be removed from the cron notice or the diagnostics.', '%d entries in the WP-Cron schedule cannot be run and will end any run that reaches them. They can be removed from the cron notice or the diagnostics.', $broken, [$broken]),
             ];
         }
 
@@ -653,6 +656,7 @@ class CronHealth
                     (int) $death['line'],
                     human_time_diff((int) $death['time'], $now)
                 ),
+                LogText::KEY => LogText::of('The last WP-Cron run ended with a fatal PHP error: "%1$s" in %2$s on line %3$d, %4$s ago. That is what keeps the scheduled events from completing: fix or update the code in that file.', [(string) $death['message'], (string) $death['file'], (int) $death['line'], LogText::duration($now - (int) $death['time'])]),
             ]);
         }
 
@@ -672,6 +676,7 @@ class CronHealth
                     human_time_diff((int) $oldest['due'], $now),
                     (int) $report['overdue_events']
                 ),
+                LogText::KEY => LogText::of('The oldest scheduled event still waiting is "%1$s", due %2$s ago. Overdue in total: %3$d. A run that dies on that event never reaches the others, this plugin\'s heartbeat included: look at what it does, or switch off the plugin it belongs to for a moment.', [(string) $oldest['hook'], LogText::duration($now - (int) $oldest['due']), (int) $report['overdue_events']]),
             ];
         }
 
@@ -684,10 +689,12 @@ class CronHealth
                 __('WP-Cron is blocked: the marker WordPress sets while a run is in progress is dated %s in the future, so wp-cron.php answers every call without doing anything. Nothing this plugin schedules is happening until the marker is released.', 'forge12-security'),
                 human_time_diff($now, $now + (int) $lock['seconds_ahead'])
             );
+            $report['summary_i18n'] = LogText::of('WP-Cron is blocked: the marker WordPress sets while a run is in progress is dated %s in the future, so wp-cron.php answers every call without doing anything. Nothing this plugin schedules is happening until the marker is released.', [LogText::duration((int) $lock['seconds_ahead'])]);
 
             array_unshift($report['notes'], [
                 'severity' => 'error',
                 'message'  => __('Release the marker from the notice in the WordPress admin, or delete the option "_transient_doing_cron". It is a lock, not data: WordPress writes a new one at the start of the next run.', 'forge12-security'),
+                LogText::KEY => LogText::of('Release the marker from the notice in the WordPress admin, or delete the option "_transient_doing_cron". It is a lock, not data: WordPress writes a new one at the start of the next run.'),
             ]);
         }
 
@@ -701,6 +708,7 @@ class CronHealth
                     __('Code hooked into the stored schedule can make every run find nothing due: %s. Disable it for a moment to see whether cron starts.', 'forge12-security'),
                     implode(', ', $sources)
                 ),
+                LogText::KEY => LogText::of('Code hooked into the stored schedule can make every run find nothing due: %s. Disable it for a moment to see whether cron starts.', [implode(', ', $sources)]),
             ];
         }
 
@@ -754,6 +762,7 @@ class CronHealth
             'state'          => 'unknown',
             'severity'       => 'info',
             'summary'        => '',
+            'summary_i18n'   => [],
             'healthy'        => $proven ? $beating : null,
             'mechanism'      => $disabled ? 'external' : ($alternate ? 'alternate' : 'wp'),
             'last_beat'      => $last_beat > 0 ? $last_beat : null,
@@ -851,11 +860,13 @@ class CronHealth
     {
         $disabled = $report['constants']['DISABLE_WP_CRON'];
         $ago      = null === $report['beat_age'] ? '' : human_time_diff($report['last_beat'], $now);
+        $since    = LogText::duration((int) $report['beat_age']);
 
         if (!$proven) {
             $report['state']    = 'unknown';
             $report['severity'] = 'info';
             $report['summary']  = __('WP-Cron — not measured yet. The heartbeat needs a few hours before its absence means anything.', 'forge12-security');
+            $report['summary_i18n'] = LogText::of('WP-Cron — not measured yet. The heartbeat needs a few hours before its absence means anything.');
 
             return $report;
         }
@@ -868,6 +879,7 @@ class CronHealth
                 __('WP-Cron — built-in scheduler off, server cron working (last run %s ago). This is the recommended setup.', 'forge12-security'),
                 $ago
             );
+            $report['summary_i18n'] = LogText::of('WP-Cron — built-in scheduler off, server cron working (last run %s ago). This is the recommended setup.', [$since]);
         } elseif ($disabled && null !== $report['beat_age'] && $report['beat_age'] < self::CALLER_GONE_AFTER) {
             // Something is running the schedule. With DISABLE_WP_CRON set,
             // nothing else could have produced a beat — page loads do not
@@ -887,10 +899,12 @@ class CronHealth
                 __('WP-Cron — the built-in scheduler is off and something outside is running the schedule, but it last did so %s ago instead of hourly. Scheduled work happens at that rate: a scan that pauses waits that long to be picked up again, and reports go out late.', 'forge12-security'),
                 $ago
             );
+            $report['summary_i18n'] = LogText::of('WP-Cron — the built-in scheduler is off and something outside is running the schedule, but it last did so %s ago instead of hourly. Scheduled work happens at that rate: a scan that pauses waits that long to be picked up again, and reports go out late.', [$since]);
 
             $report['notes'][] = [
                 'severity' => 'warning',
                 'message'  => __('Either the cron job is set to a long interval — every five minutes is what the scanner is built for — or most of its calls are not arriving. A caller that is being blocked or rate-limited looks exactly like this from here.', 'forge12-security'),
+                LogText::KEY => LogText::of('Either the cron job is set to a long interval — every five minutes is what the scanner is built for — or most of its calls are not arriving. A caller that is being blocked or rate-limited looks exactly like this from here.'),
             ];
         } elseif ($disabled) {
             $report['state']    = 'critical';
@@ -902,10 +916,14 @@ class CronHealth
                     __('WP-Cron is switched off in wp-config.php and whatever was running the schedule has stopped: the heartbeat last ran %s ago. Nothing this plugin schedules is happening — a scan stops where it pauses, and reports are never sent.', 'forge12-security'),
                     $ago
                 );
+            $report['summary_i18n'] = null === $report['beat_age']
+                ? LogText::of('WP-Cron is switched off in wp-config.php and nothing took over: the scheduled heartbeat has never run once. Nothing this plugin schedules is happening — a scan stops where it pauses, and reports are never sent.')
+                : LogText::of('WP-Cron is switched off in wp-config.php and whatever was running the schedule has stopped: the heartbeat last ran %s ago. Nothing this plugin schedules is happening — a scan stops where it pauses, and reports are never sent.', [$since]);
 
             $report['notes'][] = [
                 'severity' => 'warning',
                 'message'  => __('Either add a server cron that calls wp-cron.php every five minutes, or remove DISABLE_WP_CRON from wp-config.php so WordPress runs the schedule on page loads again.', 'forge12-security'),
+                LogText::KEY => LogText::of('Either add a server cron that calls wp-cron.php every five minutes, or remove DISABLE_WP_CRON from wp-config.php so WordPress runs the schedule on page loads again.'),
             ];
         } elseif ($beating) {
             $report['state']    = 'ok';
@@ -915,10 +933,12 @@ class CronHealth
                 __('WP-Cron — firing (last run %s ago).', 'forge12-security'),
                 $ago
             );
+            $report['summary_i18n'] = LogText::of('WP-Cron — firing (last run %s ago).', [$since]);
 
             $report['notes'][] = [
                 'severity' => 'info',
                 'message'  => __('It runs on page loads, so its timing follows the traffic. A server cron calling wp-cron.php every five minutes is steadier and keeps the work out of a visitor request.', 'forge12-security'),
+                LogText::KEY => LogText::of('It runs on page loads, so its timing follows the traffic. A server cron calling wp-cron.php every five minutes is steadier and keeps the work out of a visitor request.'),
             ];
         } else {
             $report['state']    = 'warning';
@@ -930,12 +950,16 @@ class CronHealth
                     __('WP-Cron — the scheduled heartbeat last ran %s ago, far later than the hour it is scheduled for. Either this site gets almost no traffic, or the request to wp-cron.php is being blocked.', 'forge12-security'),
                     $ago
                 );
+            $report['summary_i18n'] = null === $report['beat_age']
+                ? LogText::of('WP-Cron — the scheduled heartbeat has never run. Either this site gets almost no traffic, or the request to wp-cron.php is being blocked; scheduled scans and reports are not happening.')
+                : LogText::of('WP-Cron — the scheduled heartbeat last ran %s ago, far later than the hour it is scheduled for. Either this site gets almost no traffic, or the request to wp-cron.php is being blocked.', [$since]);
         }
 
         if ($report['constants']['ALTERNATE_WP_CRON']) {
             $report['notes'][] = [
                 'severity' => 'info',
                 'message'  => __('ALTERNATE_WP_CRON is set. It works, but it hangs scheduled work off visitor requests through a redirect and sits badly with page caching.', 'forge12-security'),
+                LogText::KEY => LogText::of('ALTERNATE_WP_CRON is set. It works, but it hangs scheduled work off visitor requests through a redirect and sits badly with page caching.'),
             ];
         }
 
@@ -954,6 +978,12 @@ class CronHealth
                     ),
                     $report['overdue_events'],
                     implode(', ', $report['overdue_hooks'])
+                ),
+                LogText::KEY => LogText::plural(
+                    '%1$d scheduled event is more than an hour overdue although cron is running (%2$s). An event that keeps failing stays on the schedule and never completes.',
+                    '%1$d scheduled events are more than an hour overdue although cron is running (%2$s). An event that keeps failing stays on the schedule and never completes.',
+                    (int) $report['overdue_events'],
+                    [$report['overdue_events'], implode(', ', $report['overdue_hooks'])]
                 ),
             ];
         }

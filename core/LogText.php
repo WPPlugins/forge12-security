@@ -62,8 +62,110 @@ class LogText
     {
         return [
             't' => $template,
-            'a' => array_values(array_map(static fn($v) => is_scalar($v) ? $v : wp_json_encode($v), $args)),
+            'a' => array_values(array_map(static fn($v) => is_scalar($v) || self::is_typed($v) ? $v : wp_json_encode($v), $args)),
         ];
+    }
+
+    /**
+     * Package a value that is itself a word to translate, for use as an argument.
+     *
+     * Some placeholders are filled with a fixed word rather than a name or a
+     * number: the kind of endpoint a rate limit was counted on, or the name of
+     * a scan step. Stored as the finished word, it stays in the language of the
+     * request that wrote the row. Stored as a term, it is translated together
+     * with the sentence around it.
+     *
+     * The word has to appear as a literal in a __() call (no context) or an
+     * _x() call with the same context somewhere in the code, for the extractor.
+     *
+     * @param string $msgid   The untranslated word.
+     * @param string $context The gettext context it is given to _x() with, or
+     *                        '' for a word given to __().
+     * @return array The argument to pass to of() or plural().
+     * @since  3.11.5
+     */
+    public static function term(string $msgid, string $context = ''): array
+    {
+        return ['t' => $msgid, 'c' => $context];
+    }
+
+    /**
+     * Package a number, formatted for the reader rather than for the writer.
+     *
+     * For a placeholder that number_format_i18n() fills: "1,234" in English is
+     * "1.234" in German.
+     *
+     * @param int|float $number The number.
+     * @return array The argument to pass to of() or plural().
+     * @since  3.11.5
+     */
+    public static function number($number): array
+    {
+        return ['num' => is_numeric($number) ? 0 + $number : 0];
+    }
+
+    /**
+     * Package a length of time, worded for the reader rather than for the writer.
+     *
+     * For a placeholder that human_time_diff() fills with a fixed interval
+     * ("3 days"). Only the length is kept, so the wording is the same whenever
+     * it is read — it does not count on from the moment it was written.
+     *
+     * @param int $seconds The length in seconds.
+     * @return array The argument to pass to of() or plural().
+     * @since  3.11.5
+     */
+    public static function duration(int $seconds): array
+    {
+        return ['dur' => abs($seconds)];
+    }
+
+    /**
+     * Whether a value is an argument built by term(), number() or duration().
+     *
+     * @param mixed $value The argument.
+     * @return bool True for one of them.
+     */
+    private static function is_typed($value): bool
+    {
+        if (!is_array($value)) {
+            return false;
+        }
+
+        if (2 === count($value) && isset($value['t'], $value['c'])) {
+            return is_string($value['t']) && is_string($value['c']);
+        }
+
+        if (1 === count($value) && isset($value['num'])) {
+            return is_int($value['num']) || is_float($value['num']);
+        }
+
+        return 1 === count($value) && isset($value['dur']) && is_int($value['dur']);
+    }
+
+    /**
+     * The text for an argument built by term(), number() or duration().
+     *
+     * @param array $value The argument, checked by is_typed().
+     * @return string The text in the current language.
+     */
+    private static function typed_text(array $value): string
+    {
+        if (isset($value['num'])) {
+            return number_format_i18n($value['num']);
+        }
+
+        if (isset($value['dur'])) {
+            return human_time_diff(0, $value['dur']);
+        }
+
+        if ('' === $value['c']) {
+            // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText
+            return translate($value['t'], 'forge12-security');
+        }
+
+        // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText, WordPress.WP.I18n.NonSingularStringLiteralContext
+        return translate_with_gettext_context($value['t'], $value['c'], 'forge12-security');
     }
 
     /**
@@ -118,6 +220,17 @@ class LogText
         if (empty($args)) {
             return $translated;
         }
+
+        // A word, number or length stored by term(), number() or duration() is
+        // put into the reader's language like the sentence around it. Anything
+        // else that is not a plain value cannot be printed.
+        $args = array_map(static function ($arg) {
+            if (self::is_typed($arg)) {
+                return self::typed_text($arg);
+            }
+
+            return is_scalar($arg) ? $arg : '';
+        }, $args);
 
         // A template whose placeholders no longer match what was stored — a
         // string edited between two releases — must not turn a log entry into

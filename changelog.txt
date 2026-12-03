@@ -6,6 +6,18 @@ than a short one. Everything ever released is here.
 
 == Changelog ==
 
+= 3.11.6 =
+Alert emails rebuilt as one clear report, and fewer of them.
+
+* Changed: alert emails are one report sorted by severity. Each entry says what was found, what the plugin already did and what to do next, and every email carries a plain text part. When there is only one entry, the subject names it.
+* New: under Settings you choose from four levels which findings and events are emailed: critical only, critical and high (the default), down to medium, or all. A scan that stopped before it finished is always reported.
+* New: a lockout of an existing account is emailed at once as "Possibly a real user locked out", with when it ends and a link to the place in the admin where it can be lifted. Lockouts for user names that do not exist are only counted.
+* Changed: a finding that was already reported and has not changed is no longer emailed again after every scan; the email counts it instead. A changed file, a new rule or a higher severity is reported again.
+* Changed: the scan email says what the scan did with a file, such as putting it on the block list, instead of a second email for the same file.
+* Changed: a sign-in lockout keeps the attempted user name only when the account exists, so a password typed into the name field is not stored.
+* Fixed: entries of the scan log, the step names of a scan and rate limit events appear in the language of the person reading them.
+* Fixed: copies of wp-config.php that some hosts place in the site root for WP-CLI (.wp-config.wp-cli.php) are reported as medium instead of critical and are no longer blocked, as long as they contain nothing but settings.
+
 = 3.11.5 =
 A security release: a full review of the plugin closed gaps in login protection, the firewall, the scanner and the REST interface. Several defaults behave differently; read "Changed" first.
 

@@ -186,7 +186,44 @@ class Extension_Scanner_FindingGuide
      */
     public static function label(string $category): string
     {
-        $labels = [
+        $key = self::normalise($category);
+
+        return self::labels()[$key] ?? ucfirst(str_replace('-', ' ', $key));
+    }
+
+    /**
+     * Whether a category has a name of its own, rather than its key in words.
+     *
+     * @param string $category The raw category.
+     * @return bool
+     * @since  3.11.6
+     */
+    public static function has_label(string $category): bool
+    {
+        return isset(self::labels()[self::normalise($category)]);
+    }
+
+    /**
+     * Whether a category has an explanation of its own, rather than the generic one.
+     *
+     * @param string $category The raw category.
+     * @return bool
+     * @since  3.11.6
+     */
+    public static function has_explanation(string $category): bool
+    {
+        return isset(self::map()[self::normalise($category)]);
+    }
+
+    /**
+     * The display names, keyed like the map.
+     *
+     * @return array<string, string>
+     * @since  3.11.6
+     */
+    private static function labels(): array
+    {
+        return [
             'webshell'             => __('Web shell', 'forge12-security'),
             'backdoor'             => __('Backdoor', 'forge12-security'),
             'obfuscation'          => __('Disguised code', 'forge12-security'),
@@ -216,10 +253,6 @@ class Extension_Scanner_FindingGuide
             'location'             => __('Wrong place for code', 'forge12-security'),
             'integrity'            => __('Not in the published package', 'forge12-security'),
         ];
-
-        $key = self::normalise($category);
-
-        return $labels[$key] ?? ucfirst(str_replace('-', ' ', $key));
     }
 
     /**
@@ -241,7 +274,7 @@ class Extension_Scanner_FindingGuide
             ],
             'backdoor' => [
                 'what' => __('A backdoor is a way back in that survives you changing your password. It typically hides in a legitimate-looking file and waits for a request only its author knows how to make.', 'forge12-security'),
-                'next' => __('Removing it is not enough on its own — whatever let it be placed there is still open. Restore the file, change all administrator passwords, and look at the list of administrator accounts for one you did not create.', 'forge12-security'),
+                'next' => __('If the file belongs to nothing installed on the site, for example in the uploads folder, delete it. If it belongs to a plugin, a theme or WordPress itself, restore the original from its author instead. That alone is not enough, because whatever let it be placed there is still open: change all administrator passwords and look at the list of administrator accounts for one you did not create.', 'forge12-security'),
             ],
             'obfuscation' => [
                 'what' => __('Code written to be unreadable — encoded, reversed or assembled from fragments at the moment it runs. Some legitimate software does this to protect licensing, so this alone is a reason to look rather than a verdict.', 'forge12-security'),

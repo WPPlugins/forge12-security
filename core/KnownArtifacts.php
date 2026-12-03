@@ -97,6 +97,28 @@ final class KnownArtifacts
     ];
 
     /**
+     * Copies of wp-config.php a hosting panel writes into the root for WP-CLI.
+     *
+     * They hold the site's own database credentials and salts, so no hash of
+     * them can ever be on HOSTING_FILE_HASHES. What stands in for the hash is
+     * the shape of the content: only constant definitions with literal values
+     * and the table prefix, plus the closing lines of every wp-config.php
+     * (see {@see self::holds_only_definitions()}). With
+     * anything else in it, the name is treated like any other (F12S-115).
+     *
+     * @var string[]
+     */
+    private const CONFIG_COPY_PATTERNS = [
+        '/^\.wp-config\.wp-cli(?:-full)?\.php$/',
+    ];
+
+    /**
+     * Bytes of a config copy that are read. Such a copy is a few kilobytes;
+     * a larger file is not one.
+     */
+    private const CONFIG_COPY_MAX_BYTES = 65536;
+
+    /**
      * SHA-256 of provider files whose content was read and found to be the provider's => what it is.
      *
      * Empty until such a file has been looked at. A provider file with a hash
@@ -120,11 +142,15 @@ final class KnownArtifacts
      * critical alarm (F12S-31). Whether the content matched a malware rule is
      * a separate finding of the malware scan and is not weakened by this.
      *
+     * The config copies a hosting panel writes for WP-CLI (CONFIG_COPY_PATTERNS)
+     * count as well, but only while their content is nothing but definitions.
+     *
      * @param string      $relative Installation-relative path.
      * @param string|null $absolute The file on disk. Taken from the installation root when null.
      * @param array|null  $hashes   SHA-256 => label of known provider files. HOSTING_FILE_HASHES when null.
      * @return bool True only for a bare name in the root.
      * @since  3.11.5
+     * @since  3.11.6 The WP-CLI config copies.
      */
     public static function is_unverified_hosting_name(string $relative, ?string $absolute = null, ?array $hashes = null): bool
     {
@@ -136,6 +162,17 @@ final class KnownArtifacts
 
         $name = strtolower($relative);
 
+        foreach (self::CONFIG_COPY_PATTERNS as $pattern) {
+            if (1 === preg_match($pattern, $name)) {
+                $absolute = $absolute ?? PathMap::abspath() . $relative;
+                $size     = is_file($absolute) ? @filesize($absolute) : false;
+
+                return false !== $size
+                    && $size <= self::CONFIG_COPY_MAX_BYTES
+                    && self::holds_only_definitions((string) @file_get_contents($absolute));
+            }
+        }
+
         foreach (self::HOSTING_ROOT_PATTERNS as $pattern) {
             if (1 === preg_match($pattern, $name)) {
                 $absolute = $absolute ?? PathMap::abspath() . $relative;
@@ -146,6 +183,103 @@ final class KnownArtifacts
         }
 
         return false;
+    }
+
+    /**
+     * Does this content say nothing but `define()` and `$table_prefix = …;`?
+     *
+     * Read as PHP tokens with comments and whitespace dropped. A defined name
+     * is a single quoted constant name; ABSPATH only as this file's own
+     * directory (`dirname(__FILE__) . '/'` or `__DIR__ . '/'`). A value may be
+     * a single-quoted string, a double-quoted one without `$` or a backslash
+     * (nothing PHP would expand), a number, true/false/null, `__DIR__` or
+     * `__FILE__`, joined with `.`. After them only the standard closing lines
+     * of wp-config.php may follow: `if (!defined('ABSPATH'))` defining ABSPATH
+     * as `dirname(__FILE__) . '/'` or `__DIR__ . '/'` (with or without braces),
+     * then `require_once ABSPATH . 'wp-settings.php';` (with or without
+     * parentheses). Any other call, condition, variable, include or text
+     * outside the PHP tags and the content is not a config copy.
+     *
+     * @param string $content The file's content.
+     * @return bool
+     * @since  3.11.6
+     */
+    private static function holds_only_definitions(string $content): bool
+    {
+        if ('' === $content || !function_exists('token_get_all')) {
+            return false;
+        }
+
+        $code = '';
+        foreach (@token_get_all($content) as $token) {
+            if (is_array($token)) {
+                if (in_array($token[0], [T_COMMENT, T_DOC_COMMENT, T_WHITESPACE, T_OPEN_TAG, T_CLOSE_TAG], true)) {
+                    continue;
+                }
+                if (T_INLINE_HTML === $token[0] && '' === trim($token[1])) {
+                    continue;
+                }
+                $code .= $token[1];
+            } else {
+                $code .= $token;
+            }
+        }
+
+        if ('' === $code) {
+            return false;
+        }
+
+        $single = <<<'RE'
+'(?:[^'\\]|\\.)*+'
+RE;
+        $double = <<<'RE'
+"[^"\\$]*+"
+RE;
+        $scalar = '(?:' . $single . '|' . $double . '|-?\d+(?:\.\d+)?|true|false|null|__DIR__|__FILE__)';
+        $value  = $scalar . '(?:\.' . $scalar . ')*+';
+
+        // The closing lines every wp-config.php ends with, and nothing looser:
+        // ABSPATH set to this file's own directory when it is not yet set,
+        // then wp-settings.php from there.
+        $here    = '(?:dirname\(__FILE__\)|__DIR__)\.(?:\'/\'|"/")';
+        $abspath = '(?:\'ABSPATH\'|"ABSPATH")';
+        $define  = 'define\(' . $abspath . ',' . $here . '\);';
+        $guard   = 'if\(!defined\(' . $abspath . '\)\)(?:' . $define . '|\{' . $define . '\})';
+        $file    = '(?:\'wp-settings\.php\'|"wp-settings\.php")';
+        $require = 'require_once(?:\(ABSPATH\.' . $file . '\)|ABSPATH\.' . $file . ');';
+
+        // A defined name is one quoted constant name, never joined: 'AB'.'SPATH'
+        // is ABSPATH. ABSPATH itself is taken only as this file's own
+        // directory; pointed anywhere else (an upload, a phar://) the closing
+        // require loads whatever lies there.
+        //
+        // The same goes for every other directory WordPress loads code or
+        // translations from: set in a copy that ends in wp-settings.php, any
+        // of them turns it into a loader, so a copy that sets one is not taken.
+        $dirs    = '(?:ABSPATH|WP_CONTENT_DIR|WP_PLUGIN_DIR|WPMU_PLUGIN_DIR|PLUGINDIR|MUPLUGINDIR|WP_LANG_DIR|UPLOADS|TEMPLATEPATH|STYLESHEETPATH)';
+        $name    = '(?:\'(?!' . $dirs . '\')[A-Za-z_][A-Za-z0-9_]*\'|"(?!' . $dirs . '")[A-Za-z_][A-Za-z0-9_]*")';
+        $entry   = 'define\(' . $name . ',' . $value . '\);|' . $define . '|\$table_prefix=' . $value . ';';
+
+        $pattern = '~^(?:' . $entry . ')++'
+            . '(?:' . $guard . ')?(?:' . $require . ')?$~i';
+
+        if (1 !== preg_match($pattern, $code)) {
+            return false;
+        }
+
+        // No value names a stream wrapper (phar://, data://, ...), not even
+        // one put together from pieces: adjacent literals joined, __DIR__ and
+        // __FILE__ taken as the absolute paths they stand for.
+        // A plain web address is the one exception: hosts' copies often carry
+        // WP_HOME or WP_SITEURL, and http(s) cannot be included by a config
+        // that may not touch the directory constants anyway.
+        $joined = preg_replace(
+            ['~(?:__DIR__|__FILE__)~i', '~[\'"]\.[\'"]~', '~(?<![a-z0-9.+\-])https?://~i'],
+            ["'/'", '', ''],
+            $code
+        );
+
+        return is_string($joined) && false === strpos($joined, '://');
     }
 
     /**

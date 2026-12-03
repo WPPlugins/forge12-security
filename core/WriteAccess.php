@@ -283,7 +283,7 @@ class WriteAccess
      * buried under the several that suggest a hosting setup.
      *
      * @param array $report The gathered report.
-     * @return array<int, array{severity: string, message: string}>
+     * @return array<int, array{severity: string, message: string, i18n: array}> i18n: the message as LogText keeps it.
      * @since  3.3.3
      */
     private static function interpret(array $report): array
@@ -305,6 +305,7 @@ class WriteAccess
                         __('%s reports itself as writable, but writing to it actually fails. That combination points to the immutable attribute (chattr +i) or a read-only mount — the first is a way to stop anyone replacing a planted file, and is worth investigating on the server.', 'forge12-security'),
                         $target['label']
                     ),
+                    LogText::KEY => LogText::of('%s reports itself as writable, but writing to it actually fails. That combination points to the immutable attribute (chattr +i) or a read-only mount — the first is a way to stop anyone replacing a planted file, and is worth investigating on the server.', [$target['label']]),
                 ];
             }
         }
@@ -313,6 +314,7 @@ class WriteAccess
             $issues[] = [
                 'severity' => 'warning',
                 'message'  => __('DISALLOW_FILE_MODS is set, so WordPress refuses every plugin, theme and core change regardless of permissions. If nobody set it deliberately, check wp-config.php and the must-use plugins for where it comes from.', 'forge12-security'),
+                LogText::KEY => LogText::of('DISALLOW_FILE_MODS is set, so WordPress refuses every plugin, theme and core change regardless of permissions. If nobody set it deliberately, check wp-config.php and the must-use plugins for where it comes from.'),
             ];
         }
 
@@ -324,6 +326,7 @@ class WriteAccess
                     __('WordPress will not write files as itself; it chose "%s" and asks for credentials instead. This is what installs, updates and backups run into.', 'forge12-security'),
                     $report['method']
                 ),
+                LogText::KEY => LogText::of('WordPress will not write files as itself; it chose "%s" and asks for credentials instead. This is what installs, updates and backups run into.', [$report['method']]),
             ];
         }
 
@@ -345,6 +348,14 @@ class WriteAccess
                     '' !== $target['owner']['name'] ? $target['owner']['name'] : (string) $target['owner']['uid'],
                     '' !== $report['php_user']['name'] ? $report['php_user']['name'] : (string) $report['php_user']['uid']
                 ),
+                LogText::KEY => LogText::of(
+                    '%1$s belongs to "%2$s" but PHP runs as "%3$s". That is the usual reason uploads work over FTP while WordPress cannot write: every file put there over FTP belongs to the FTP account. Have the host correct the ownership rather than loosening the permissions.',
+                    [
+                        $target['label'],
+                        '' !== $target['owner']['name'] ? $target['owner']['name'] : (string) $target['owner']['uid'],
+                        '' !== $report['php_user']['name'] ? $report['php_user']['name'] : (string) $report['php_user']['uid'],
+                    ]
+                ),
             ];
         }
 
@@ -358,6 +369,7 @@ class WriteAccess
                         $target['label'],
                         '' !== $target['mode'] ? $target['mode'] : '?'
                     ),
+                    LogText::KEY => LogText::of('%1$s is not writable by PHP (permissions %2$s).', [$target['label'], '' !== $target['mode'] ? $target['mode'] : '?']),
                 ];
             }
         }
@@ -370,6 +382,7 @@ class WriteAccess
                     __('Only %s of disk space is free. Backups are usually the first thing to fail on a full volume, and they fail with a message about not being able to write.', 'forge12-security'),
                     size_format((int) $report['disk_free'])
                 ),
+                LogText::KEY => LogText::of('Only %s of disk space is free. Backups are usually the first thing to fail on a full volume, and they fail with a message about not being able to write.', [size_format((int) $report['disk_free'])]),
             ];
         }
 
@@ -381,6 +394,7 @@ class WriteAccess
                     __('open_basedir is in force (%s). Paths outside it cannot be written whatever the permissions say.', 'forge12-security'),
                     $report['open_basedir']
                 ),
+                LogText::KEY => LogText::of('open_basedir is in force (%s). Paths outside it cannot be written whatever the permissions say.', [$report['open_basedir']]),
             ];
         }
 

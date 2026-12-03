@@ -10,9 +10,13 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Forge12\Security\Core\AlertLabels;
+use Forge12\Security\Core\AlertMail;
 use Forge12\Security\Core\AlertQueue;
 use Forge12\Security\Core\AlertRecipients;
+use Forge12\Security\Core\AlertReport;
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\PathMap;
 use Forge12\Security\Forge12_Security;
 
 /**
@@ -58,6 +62,57 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
     private const SCAN_HOLD = 1800;
 
     /**
+     * What a finished scan says about itself: when it ran, how much it looked at.
+     *
+     * Context for the header of the next mail, never the reason for one.
+     */
+    private const CONTEXT_TYPES = ['file_scan_completed', 'db_scan_completed', 'malware_scan_completed'];
+
+    /**
+     * Where the findings a mail already reported are remembered.
+     *
+     * Per entry the file, and the content hash and level it was reported
+     * with. Not autoloaded: it is read when a finding comes in.
+     */
+    public const REPORTED_OPTION = 'f12sec_alert_reported';
+
+    /** How many reported findings are remembered. Past this the oldest go. */
+    private const REPORTED_MAX = 500;
+
+    /**
+     * Findings a scan logs again on every run for as long as the file is there.
+     *
+     * Remembering them is what keeps the second scan from mailing the first
+     * scan's backdoor again. The block list, a returned file or a File Guard
+     * alert describe something that happened, not something that is there,
+     * and are not on this list.
+     */
+    private const REPEATING_TYPES = [
+        'malware_detected',
+        'malware_behaviour_detected',
+        'heuristic_detection',
+        'file_modified',
+        'own_file_modified',
+        'own_file_unexpected',
+        'unpublished_file_modified',
+        'unpublished_core_file',
+        'unpublished_package_file',
+        'executable_in_data_dir',
+    ];
+
+    /** The detail key that carries a finding's memory entry through the queue. */
+    private const MEMO_KEY = 'alert_memo';
+
+    /**
+     * After everything else a scan does when it completes.
+     *
+     * The block list is synced on the same hook. When the mail left first, it
+     * said "reported only" about a file the same scan blocked a moment later,
+     * and the block followed as a mail of its own.
+     */
+    private const RELEASE_PRIORITY = 100;
+
+    /**
      * Register the collector, the sender and the unsubscribe link.
      *
      * @return void
@@ -84,8 +139,9 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
         // mail per finding — the exact pile the batching was built to end,
         // reached by the one route that skipped it.
         add_action('forge12_security/scanner/scan_started', [$this, 'hold_for_scan']);
-        add_action('forge12_security/scanner/scan_completed', [$this, 'release_after_scan']);
-        add_action('forge12_security/scanner/scan_failed', [$this, 'release_after_scan']);
+        add_action('forge12_security/scanner/scan_started', [$this, 'note_scan_start']);
+        add_action('forge12_security/scanner/scan_completed', [$this, 'release_after_scan'], self::RELEASE_PRIORITY);
+        add_action('forge12_security/scanner/scan_failed', [$this, 'release_after_scan'], self::RELEASE_PRIORITY);
 
         /**
          * Anything else that finds in bulk can ask for the same restraint.
@@ -110,7 +166,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
      * Collect an event if it is worth telling anybody about.
      *
      * @param string $event_type  The event type identifier.
-     * @param string $severity    'info', 'warning', 'high' or 'critical'.
+     * @param string $severity    'info', 'low', 'medium', 'warning', 'high' or 'critical'.
      * @param string $description Human-readable description of the event.
      * @param array  $details     Optional additional event details.
      * @return void
@@ -124,8 +180,34 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             return;
         }
 
-        if (!$this->should_notify($event_type, $severity, $settings, $details)) {
-            return;
+        switch (self::classify($event_type, $severity, $settings, $details)) {
+            case 'event':
+                $memo = self::memo_of($event_type, $severity, $details);
+
+                // Reported before, and nothing about it has changed: the same
+                // file, the same content, the same rule, no worse a verdict.
+                // Counted for the next mail like any other known finding.
+                if (null !== $memo && self::was_reported($memo)) {
+                    AlertQueue::add_known(md5($memo['key']));
+                    return;
+                }
+
+                if (null !== $memo) {
+                    $details[self::MEMO_KEY] = $memo;
+                }
+                break;
+            case 'known':
+                // Counted for the next mail, never the reason for one.
+                AlertQueue::add_known(md5($event_type . '|' . $description));
+                return;
+            case 'context':
+                AlertQueue::add_context($event_type, $details);
+                return;
+            case 'counted':
+                AlertQueue::add_counter('login_locked_unknown');
+                return;
+            default:
+                return;
         }
 
         AlertQueue::add($event_type, $severity, $description, $details);
@@ -151,7 +233,10 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
         // critical goes out at once, and takes whatever else has collected with
         // it — the reader gets the worst finding and its context in one message
         // rather than one now and the rest later.
-        if ('critical' === $severity) {
+        //
+        // So does a lockout of an account that exists: somebody who belongs
+        // to the site may be standing in front of a locked door.
+        if ('critical' === $severity || ('login_locked' === $event_type && !empty($details['account_exists']))) {
             $this->send_batch();
             return;
         }
@@ -211,6 +296,15 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
      */
     public function send_batch(): void
     {
+        // Nothing but context — a scan summary, known findings found again —
+        // is no news. It is thrown away with the batch, not kept for a later
+        // mail it would not describe.
+        if (0 === AlertQueue::count()) {
+            AlertQueue::discard_context();
+
+            return;
+        }
+
         $batch  = AlertQueue::take();
         $events = (array) ($batch['events'] ?? []);
 
@@ -218,22 +312,38 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             return;
         }
 
-        $app       = Forge12_Security::getInstance();
-        $settings  = $app->get_settings();
+        $app        = Forge12_Security::getInstance();
+        $settings   = $app->get_settings();
         $recipients = AlertRecipients::active((string) ($settings['notification_email'] ?? ''));
 
         $groups   = AlertQueue::group($events);
         $overflow = (int) ($batch['overflow'] ?? 0);
-        $subject  = $this->build_subject($groups, count($events) + $overflow);
+
+        self::remember_reported($events);
 
         foreach ($recipients as $email) {
-            wp_mail(
-                $email,
-                $subject,
-                $this->build_email_body($groups, $overflow, $email),
-                array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))
-            );
+            // In the language of the account the address belongs to, or of
+            // the site. A batch flushed on an admin page load would otherwise
+            // arrive in whatever language that administrator had chosen.
+            $this->in_locale($this->locale_for($email), function () use ($batch, $settings, $email): void {
+                $report = AlertReport::build($batch, $settings);
+
+                $this->deliver(
+                    $email,
+                    AlertMail::subject($report),
+                    AlertMail::html($report, $email),
+                    AlertMail::text($report, $email)
+                );
+            });
         }
+
+        $report  = [];
+        $subject = '';
+
+        $this->in_locale(get_locale(), static function () use ($batch, $settings, &$report, &$subject): void {
+            $report  = AlertReport::build($batch, $settings);
+            $subject = AlertMail::subject($report);
+        });
 
         /**
          * Fires once per batch, for channels other than email.
@@ -244,9 +354,98 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
          * @param array  $groups   Events grouped by type, worst severity first.
          * @param int    $overflow How many events are counted but not listed.
          * @param string $subject  The one-line summary used as the mail subject.
+         * @param array  $report   Since 3.11.6: the same batch as the mail shows it, in the site language —
+         *                         groups by severity with label, place, what was done and what to do per row,
+         *                         the scan it came from, known findings and counted noise. See AlertReport::build().
          * @since 3.3.15
          */
-        do_action('forge12_security/alerts/dispatch', $groups, $overflow, $subject);
+        do_action('forge12_security/alerts/dispatch', $groups, $overflow, $subject, $report);
+    }
+
+    /**
+     * Send one copy, with a plain-text part beside the HTML.
+     *
+     * wp_mail() has no argument for the plain-text part. It is set on the
+     * mailer for this one message and taken off again straight after, or it
+     * would be attached to the next mail anything else on the site sends.
+     *
+     * @param string $email   Recipient.
+     * @param string $subject Subject.
+     * @param string $html    HTML part.
+     * @param string $text    Plain-text part.
+     * @return void
+     * @since  3.11.6
+     */
+    private function deliver(string $email, string $subject, string $html, string $text): void
+    {
+        $alt = static function ($phpmailer) use ($text): void {
+            if (is_object($phpmailer)) {
+                $phpmailer->AltBody = $text;
+            }
+        };
+
+        add_action('phpmailer_init', $alt);
+
+        try {
+            wp_mail(
+                $email,
+                $subject,
+                $html,
+                array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))
+            );
+        } finally {
+            remove_action('phpmailer_init', $alt);
+        }
+    }
+
+    /**
+     * The language a copy for this address is written in.
+     *
+     * @param string $email Recipient.
+     * @return string A locale such as de_DE.
+     * @since  3.11.6
+     */
+    private function locale_for(string $email): string
+    {
+        $user = get_user_by('email', $email);
+
+        return $user instanceof \WP_User ? get_user_locale($user) : get_locale();
+    }
+
+    /**
+     * Run something in a language, and switch back afterwards.
+     *
+     * @param string   $locale The locale.
+     * @param callable $build  What to run.
+     * @return void
+     * @since  3.11.6
+     */
+    private function in_locale(string $locale, callable $build): void
+    {
+        $switched = '' !== $locale && $locale !== determine_locale() && switch_to_locale($locale);
+
+        try {
+            $build();
+        } finally {
+            if ($switched) {
+                restore_previous_locale();
+            }
+        }
+    }
+
+    /**
+     * Note when a scan began, for the time the mail names.
+     *
+     * @return void
+     * @since  3.11.6
+     */
+    public function note_scan_start(): void
+    {
+        if (!$this->has_channel(Forge12_Security::getInstance()->get_settings())) {
+            return;
+        }
+
+        AlertQueue::mark_scan_started();
     }
 
     /**
@@ -432,6 +631,153 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
         AlertQueue::release();
 
         $this->send_batch();
+        self::forget_removed();
+    }
+
+    /**
+     * What identifies a finding that repeats on every scan, and what it looked like.
+     *
+     * The key is the event type, the file and the rule: another rule on the
+     * same file is another finding. The state is the file's content hash and
+     * the level it was reported at, so a changed file or a worse verdict is
+     * reported again. The stamp is the file's change time and inode: a file
+     * deleted and dropped again with the same content before the next scan is
+     * a new file, and reported again too.
+     *
+     * @param string $event_type The event type.
+     * @param string $severity   As logged.
+     * @param array  $details    The event details.
+     * @return array{key: string, file: string, hash: string, stamp: string, level: string}|null Null when the finding does not repeat.
+     * @since  3.11.6
+     */
+    private static function memo_of(string $event_type, string $severity, array $details): ?array
+    {
+        if (!in_array($event_type, self::REPEATING_TYPES, true)) {
+            return null;
+        }
+
+        $file = is_scalar($details['file'] ?? null) ? (string) $details['file'] : '';
+
+        if ('' === $file) {
+            return null;
+        }
+
+        $rule     = is_scalar($details['rule'] ?? null) ? (string) $details['rule'] : '';
+        $absolute = PathMap::to_absolute($file);
+        $hash     = is_file($absolute) && is_readable($absolute) ? (string) md5_file($absolute) : '';
+        $stamp    = '';
+
+        if ('' !== $hash) {
+            clearstatcache(true, $absolute);
+            $stat  = @stat($absolute);
+            $stamp = is_array($stat) ? $stat['ctime'] . ':' . $stat['ino'] : '';
+        }
+
+        return [
+            'key'   => $event_type . '|' . $file . '|' . $rule,
+            'file'  => $file,
+            'hash'  => $hash,
+            'stamp' => $stamp,
+            'level' => AlertReport::level_of($event_type, $severity, $details),
+        ];
+    }
+
+    /**
+     * Whether a mail already reported this finding as it is now.
+     *
+     * @param array $memo As memo_of() returns it.
+     * @return bool
+     * @since  3.11.6
+     */
+    private static function was_reported(array $memo): bool
+    {
+        $reported = get_option(self::REPORTED_OPTION, []);
+        $entry    = is_array($reported) ? ($reported[md5($memo['key'])] ?? null) : null;
+
+        if (!is_array($entry)
+            || (string) ($entry['hash'] ?? '') !== $memo['hash']
+            || (string) ($entry['stamp'] ?? '') !== (string) ($memo['stamp'] ?? '')
+        ) {
+            return false;
+        }
+
+        $before = (string) ($entry['level'] ?? '');
+        $rank   = AlertLabels::RANK;
+
+        // A worse verdict is news; the same or a milder one is not.
+        return isset($rank[$before], $rank[$memo['level']]) && $rank[$memo['level']] <= $rank[$before];
+    }
+
+    /**
+     * Remember the repeating findings of a batch that is going out.
+     *
+     * @param array $events The events of the batch.
+     * @return void
+     * @since  3.11.6
+     */
+    private static function remember_reported(array $events): void
+    {
+        $reported = get_option(self::REPORTED_OPTION, []);
+        $reported = is_array($reported) ? $reported : [];
+        $changed  = false;
+
+        foreach ($events as $event) {
+            $memo = is_array($event) ? ($event['details'][self::MEMO_KEY] ?? null) : null;
+
+            if (!is_array($memo) || !isset($memo['key'], $memo['file'], $memo['hash'], $memo['level'])) {
+                continue;
+            }
+
+            $id = md5((string) $memo['key']);
+
+            // Put at the end again, so the oldest entries are the first to go.
+            unset($reported[$id]);
+            $reported[$id] = [
+                'file'  => (string) $memo['file'],
+                'hash'  => (string) $memo['hash'],
+                'stamp' => (string) ($memo['stamp'] ?? ''),
+                'level' => (string) $memo['level'],
+            ];
+            $changed = true;
+        }
+
+        if (!$changed) {
+            return;
+        }
+
+        if (count($reported) > self::REPORTED_MAX) {
+            $reported = array_slice($reported, -self::REPORTED_MAX, null, true);
+        }
+
+        update_option(self::REPORTED_OPTION, $reported, false);
+    }
+
+    /**
+     * Forget findings whose file is gone.
+     *
+     * A backdoor that was deleted and is dropped again with the same content
+     * is news. Run at the end of each scan, when the walk has just looked.
+     *
+     * @return void
+     * @since  3.11.6
+     */
+    private static function forget_removed(): void
+    {
+        $reported = get_option(self::REPORTED_OPTION, []);
+
+        if (!is_array($reported) || empty($reported)) {
+            return;
+        }
+
+        $kept = array_filter($reported, static function ($entry): bool {
+            return is_array($entry)
+                && '' !== (string) ($entry['file'] ?? '')
+                && is_file(PathMap::to_absolute((string) $entry['file']));
+        });
+
+        if (count($kept) !== count($reported)) {
+            update_option(self::REPORTED_OPTION, $kept, false);
+        }
     }
 
     /**
@@ -504,260 +850,129 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
     }
 
     /**
-     * Determine whether a given event should be collected.
+     * What to do with an event: send it, count it, keep it as context, or drop it.
+     *
+     * - event:   collected, and the reason a mail goes out.
+     * - known:   a finding an earlier mail reported; counted, never a reason.
+     * - context: what a finished scan says about itself; shown, never a reason.
+     * - counted: a lockout for a user name nobody has; one number in the mail.
+     * - skip:    not for the inbox.
+     *
+     * Information never sends a mail unless a switch the site ticked asks for
+     * that kind of event (AlertReport::requested_by_switch()); the mail then
+     * lists it for information. Before 3.11.6 a scan summary counted as
+     * news whenever the scan found anything at all, known findings included,
+     * so a site with one modified file got the same mail after every scan.
+     *
+     * @param string $event_type The event type identifier.
+     * @param string $severity   As logged.
+     * @param array  $settings   The plugin settings.
+     * @param array  $details    The event details.
+     * @return string event, known, context, counted or skip.
+     * @since  3.11.6
+     */
+    public static function classify(string $event_type, string $severity, array $settings, array $details = []): string
+    {
+        // An unsubscribe is logged, not mailed about. Telling the list that
+        // somebody left the list is exactly the noise this is meant to end.
+        if ('alert_unsubscribed' === $event_type) {
+            return 'skip';
+        }
+
+        if (in_array($event_type, self::CONTEXT_TYPES, true)) {
+            return 'context';
+        }
+
+        // A scan that stopped before it finished is not a finding but a report
+        // that there will be none. It is kept at every floor.
+        if ('file_scan_failed' === $event_type) {
+            return 'event';
+        }
+
+        if (!self::passes($event_type, $severity, $settings, $details)) {
+            return 'skip';
+        }
+
+        // The vulnerability lookup logs what is still true on every run, daily
+        // and in every full scan. The first finding was mailed; repeating it at
+        // each run only teaches people to ignore the mail.
+        if ('vulnerability_detected' === $event_type && !empty($details['already_reported'])) {
+            return 'known';
+        }
+
+        // Somebody trying names that do not exist is password guessing, not a
+        // person who forgot theirs. A number in the next mail is enough.
+        if ('login_locked' === $event_type && array_key_exists('account_exists', $details) && empty($details['account_exists'])) {
+            return 'counted';
+        }
+
+        return 'event';
+    }
+
+    /**
+     * Whether an event is serious enough for the floor the site has chosen.
+     *
+     * @param string $event_type The event type identifier.
+     * @param string $severity   As logged.
+     * @param array  $settings   The plugin settings.
+     * @param array  $details    The event details.
+     * @return bool
+     * @since  3.11.6
+     */
+    private static function passes(string $event_type, string $severity, array $settings, array $details): bool
+    {
+        $level = AlertReport::level_of($event_type, $severity, $details);
+
+        // Changed files are what the "scan changes" switch is about.
+        if ('file_modified' === $event_type && empty($settings['notification_on_scan_changes'])) {
+            return false;
+        }
+
+        $floor = AlertReport::floor($settings);
+
+        // Information only where a switch the site ticked asks for exactly
+        // that kind of event, such as a verified crawler over the rate limit
+        // under "notify on block". It is then listed for information, never
+        // as an alarm. Everything else at info stays out: "not listed on
+        // WordPress.org" is logged under the vulnerability event,
+        // deliberately as info, for every premium plugin on every run.
+        if ('info' === $level) {
+            return 'critical' !== $floor && AlertReport::requested_by_switch($event_type, $settings);
+        }
+
+        // "Critical only", as the first-run question proposes. The type-specific
+        // rules below do not override it.
+        if ('critical' === $floor) {
+            return 'critical' === $level;
+        }
+
+        if (AlertLabels::RANK[$level] >= AlertLabels::RANK['high']) {
+            return true;
+        }
+
+        // Refused requests below high are their own switch, whatever the floor.
+        if (in_array($event_type, AlertReport::TRAFFIC_TYPES, true)) {
+            return !empty($settings['notification_on_block']);
+        }
+
+        // Medium and low are about findings. A failed password or a blocked
+        // bot is logged as a warning too, and mailing every one of them is the
+        // noise the floor is there to keep out.
+        return AlertReport::is_finding($event_type) && AlertLabels::RANK[$level] >= AlertLabels::RANK[$floor];
+    }
+
+    /**
+     * Whether an event belongs in the next alert.
      *
      * @param string $event_type The event type identifier.
      * @param string $severity   The event severity level.
      * @param array  $settings   The plugin settings array.
      * @param array  $details    Additional event details.
-     * @return bool True if the event belongs in the next alert.
+     * @return bool True if the event is collected as a reason to send.
      * @since  3.0.0
      */
     private function should_notify(string $event_type, string $severity, array $settings, array $details = []): bool
     {
-        // An unsubscribe is logged, not mailed about. Telling the list that
-        // somebody left the list is exactly the noise this is meant to end.
-        if ('alert_unsubscribed' === $event_type) {
-            return false;
-        }
-
-        // The vulnerability lookup logs what is still true on every run, daily
-        // and in every full scan. The first finding was mailed; repeating it
-        // at each run only teaches people to ignore the mail. Checked before
-        // severity, or a known CVE would still go out every day.
-        if ('vulnerability_detected' === $event_type && !empty($details['already_reported'])) {
-            return false;
-        }
-
-        // "Critical only", as the first-run question proposes. A scan that
-        // stopped before it finished is not a finding but a report that there
-        // will be none, and is kept.
-        if ('critical' === ($settings['notification_min_severity'] ?? 'high')
-            && 'critical' !== $severity
-            && 'file_scan_failed' !== $event_type
-        ) {
-            return false;
-        }
-
-        if (in_array($severity, ['critical', 'high'], true)) {
-            return true;
-        }
-
-        // Except as information. "Not listed on WordPress.org" is logged under
-        // the same event type, deliberately as info, for every premium and
-        // private plugin on every run — mailing it anyway sent the same list
-        // several times a day with no switch to stop it.
-        if (in_array($event_type, ['malware_detected', 'vulnerability_detected'], true)) {
-            return 'info' !== $severity;
-        }
-
-        if (in_array($event_type, ['waf_blocked', 'ip_block_created', 'rate_limited', 'rate_limited_crawler', 'rate_limited_404', 'country_blocked'], true)) {
-            return !empty($settings['notification_on_block']);
-        }
-
-        if (in_array($event_type, ['file_scan_completed', 'db_scan_completed'], true)) {
-            if (empty($settings['notification_on_scan_changes'])) {
-                return false;
-            }
-
-            $issues = (int) ($details['issues_count'] ?? $details['issues_found'] ?? $details['issues'] ?? 0);
-            $issues += (int) ($details['modified'] ?? 0) + (int) ($details['added'] ?? 0) + (int) ($details['suspicious'] ?? 0);
-
-            return $issues > 0;
-        }
-
-        if ('file_scan_failed' === $event_type) {
-            return true;
-        }
-
-        return false;
-    }
-
-    /**
-     * The one line that has to survive being read on a phone.
-     *
-     * Leads with the product, because that is what the reader is filtering on,
-     * then what happened in words, then which site. The event key — the
-     * `malware_detected` that used to be the whole subject — is for the log.
-     *
-     * @param array $groups Grouped events, worst first.
-     * @param int   $total  How many events the batch covers.
-     * @return string
-     * @since  3.3.15
-     */
-    private function build_subject(array $groups, int $total): string
-    {
-        $host  = wp_parse_url(home_url(), PHP_URL_HOST) ?: get_bloginfo('name');
-        $first = key($groups);
-        $lead  = $this->label((string) $first);
-        $kinds = count($groups);
-
-        if ($kinds > 1) {
-            $headline = sprintf(
-                /* translators: 1: what the worst finding was, 2: how many other kinds of finding there were */
-                _n('%1$s and %2$d other issue', '%1$s and %2$d other issues', $kinds - 1, 'forge12-security'),
-                $lead,
-                $kinds - 1
-            );
-        } elseif ($total > 1) {
-            $headline = sprintf(
-                /* translators: 1: what was found, 2: how many times */
-                _n('%1$s (%2$d time)', '%1$s (%2$d times)', (int) $total, 'forge12-security'),
-                $lead,
-                $total
-            );
-        } else {
-            $headline = $lead;
-        }
-
-        return sprintf(
-            /* translators: 1: what happened, 2: the site's host name */
-            __('[Forge12 Security] %1$s on %2$s', 'forge12-security'),
-            $headline,
-            $host
-        );
-    }
-
-    /**
-     * A human name for an event type.
-     *
-     * @param string $event_type The event type identifier.
-     * @return string
-     * @since  3.3.15
-     */
-    private function label(string $event_type): string
-    {
-        $labels = [
-            'malware_detected'       => __('Malware found', 'forge12-security'),
-            'vulnerability_detected' => __('Vulnerable plugin or theme', 'forge12-security'),
-            'file_modified'          => __('A file was changed', 'forge12-security'),
-            'own_file_modified'      => __('Forge12 Security itself was changed', 'forge12-security'),
-            'own_file_unexpected'    => __('A file was added to Forge12 Security', 'forge12-security'),
-            'unpublished_file_modified' => __('A file changed that nothing can vouch for', 'forge12-security'),
-            'file_guard_alert'       => __('An unexpected PHP file ran', 'forge12-security'),
-            'file_guard_unverifiable' => __('File Guard could not check a file', 'forge12-security'),
-            'db_suspicious'          => __('Suspicious database content', 'forge12-security'),
-            'waf_blocked'            => __('Request blocked by the firewall', 'forge12-security'),
-            'ip_block_created'       => __('Address blocked', 'forge12-security'),
-            'ip_blocked'             => __('Request from a blocked address', 'forge12-security'),
-            'rate_limited'           => __('Address rate limited', 'forge12-security'),
-            'rate_limited_crawler'   => __('Verified crawler over the rate limit (not blocked)', 'forge12-security'),
-            'rate_limited_404'       => __('Address rate limited after too many 404s', 'forge12-security'),
-            'country_blocked'        => __('Request blocked by country', 'forge12-security'),
-            'login_locked'           => __('Login locked after failed attempts', 'forge12-security'),
-            'file_scan_completed'    => __('Scan found changes', 'forge12-security'),
-            'db_scan_completed'      => __('Database scan found changes', 'forge12-security'),
-            'file_scan_failed'       => __('A scan stopped before it finished', 'forge12-security'),
-            'safe_browsing_flagged'  => __('Flagged by Google Safe Browsing', 'forge12-security'),
-        ];
-
-        if (isset($labels[$event_type])) {
-            return $labels[$event_type];
-        }
-
-        // Unknown keys still have to read as something: audit_security_malware
-        // becomes "Audit security malware" rather than being shown raw.
-        return ucfirst(str_replace('_', ' ', $event_type));
-    }
-
-    /**
-     * Build the HTML body for one batch.
-     *
-     * @param array  $groups    Grouped events, worst first.
-     * @param int    $overflow  Events counted but not listed.
-     * @param string $recipient The address this copy goes to.
-     * @return string
-     * @since  3.0.0
-     */
-    private function build_email_body(array $groups, int $overflow, string $recipient): string
-    {
-        $colors = [
-            'info'     => '#2271b1',
-            'warning'  => '#dba617',
-            'high'     => '#d63638',
-            'critical' => '#8b0000',
-        ];
-
-        $worst = (string) (reset($groups)['severity'] ?? 'info');
-        $color = $colors[$worst] ?? '#2271b1';
-        $host  = wp_parse_url(home_url(), PHP_URL_HOST) ?: get_bloginfo('name');
-        $admin = admin_url('admin.php?page=f12-security#/logs');
-
-        $rows = '';
-        foreach ($groups as $type => $group) {
-            $badge = $colors[$group['severity']] ?? '#2271b1';
-
-            $samples = '';
-            foreach ($group['samples'] as $sample) {
-                $samples .= '<div style="color:#50575e;font-size:13px;padding:2px 0;">'
-                    . esc_html((string) ($sample['description'] ?? ''))
-                    . '</div>';
-            }
-
-            if ($group['count'] > count($group['samples'])) {
-                $samples .= '<div style="color:#a7aaad;font-size:13px;padding:2px 0;">'
-                    . esc_html(sprintf(
-                        /* translators: %d: how many further events of this kind there were */
-                        _n('and %d more of the same kind', 'and %d more of the same kind', $group['count'] - count($group['samples']), 'forge12-security'),
-                        $group['count'] - count($group['samples'])
-                    ))
-                    . '</div>';
-            }
-
-            $rows .= '<tr>'
-                . '<td style="padding:12px 0;border-bottom:1px solid #f0f0f0;">'
-                . '<div style="font-weight:600;color:#1d2327;">'
-                . esc_html($this->label((string) $type))
-                . ' <span style="background:' . esc_attr($badge) . ';color:#fff;padding:1px 8px;border-radius:10px;font-size:12px;font-weight:400;">'
-                . esc_html((string) $group['count'])
-                . '</span></div>'
-                . $samples
-                . '</td></tr>';
-        }
-
-        $overflow_note = '';
-        if ($overflow > 0) {
-            $overflow_note = '<p style="color:#a7aaad;font-size:13px;">'
-                . esc_html(sprintf(
-                    /* translators: %d: number of events not listed individually */
-                    _n(
-                        'A further %d event is counted here but not listed. The security log has all of them.',
-                        'A further %d events are counted here but not listed. The security log has all of them.',
-                        $overflow,
-                        'forge12-security'
-                    ),
-                    $overflow
-                ))
-                . '</p>';
-        }
-
-        $unsubscribe = AlertRecipients::unsubscribe_url($recipient);
-
-        return '<!DOCTYPE html>'
-            . '<html><head><meta charset="UTF-8"></head>'
-            . '<body style="font-family:-apple-system,BlinkMacSystemFont,\'Segoe UI\',Roboto,sans-serif;background:#f0f2f5;padding:20px;">'
-            . '<div style="max-width:640px;margin:0 auto;background:#fff;border-radius:8px;overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,0.08);">'
-            . '<div style="background:' . esc_attr($color) . ';padding:20px 24px;color:#fff;">'
-            . '<div style="font-size:13px;opacity:.85;">Forge12 Security</div>'
-            . '<h1 style="margin:4px 0 0;font-size:18px;">'
-            . esc_html(sprintf(
-                /* translators: %s: the site's host name */
-                __('Security activity on %s', 'forge12-security'),
-                $host
-            ))
-            . '</h1></div>'
-            . '<div style="padding:8px 24px 24px;">'
-            . '<table style="width:100%;border-collapse:collapse;">' . $rows . '</table>'
-            . $overflow_note
-            . '<div style="margin-top:24px;text-align:center;">'
-            . '<a href="' . esc_url($admin) . '" style="display:inline-block;background:#2271b1;color:#fff;padding:10px 24px;border-radius:4px;text-decoration:none;font-weight:600;">'
-            . esc_html__('View the security log', 'forge12-security')
-            . '</a></div></div>'
-            . '<div style="padding:16px 24px;text-align:center;color:#a7aaad;font-size:12px;border-top:1px solid #f0f0f0;">'
-            . esc_html__('This is an automated message from Forge12 Security.', 'forge12-security') . '<br>'
-            . '<a href="' . esc_url($unsubscribe) . '" style="color:#a7aaad;">'
-            . esc_html__('No longer responsible for this site? Stop receiving these alerts.', 'forge12-security')
-            . '</a>'
-            . '</div></div></body></html>';
+        return 'event' === self::classify($event_type, $severity, $settings, $details);
     }
 }

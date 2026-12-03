@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\CsvCell;
+use Forge12\Security\Core\LogText;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_SecurityLog;
 
@@ -172,7 +173,7 @@ class Extension_REST_AuditLog extends BaseControllerComponent
                 'severity'    => $row['severity'],
                 'ip_hash'     => $row['ip_hash'],
                 'user_id'     => (int)$row['user_id'],
-                'description' => $row['description'],
+                'description' => LogText::render((string) $row['description'], $row['details']),
                 'details'     => $row['details'],
                 'created_at'  => $row['created_at'],
             ];

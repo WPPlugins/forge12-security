@@ -63,6 +63,18 @@ class Extension_REST_Settings extends BaseControllerComponent
     private const TEXTAREA_KEYS = ['scanner_exclude_paths', 'firewall_honeypot_urls', 'firewall_ip_allowlist', 'firewall_trusted_proxies', 'geoip_bypass_urls', 'hardening_csp_header', 'rate_limit_404_ignore_paths', 'hardening_rest_allow_routes'];
 
     /**
+     * Settings that take one of a fixed list of values.
+     *
+     * @var array<string, string[]>
+     * @since 3.11.6
+     */
+    private const CHOICE_KEYS = [
+        // From which severity on an alert mail is sent. 'high' and 'critical'
+        // were the only values before 3.11.6 and keep their meaning.
+        'notification_min_severity' => ['critical', 'high', 'medium', 'low'],
+    ];
+
+    /**
      * Lists of addresses and blocks, one per line.
      *
      * The request path skips a line that is neither, so storing one would
@@ -398,6 +410,14 @@ class Extension_REST_Settings extends BaseControllerComponent
                 $sanitized[$key] = $number;
             } elseif (in_array($key, self::TEXTAREA_KEYS, true)) {
                 $sanitized[$key] = sanitize_textarea_field($value);
+            } elseif (isset(self::CHOICE_KEYS[$key])) {
+                // A value outside the list is not stored: the mail would read
+                // it as the default and the screen would show something else.
+                $choice = sanitize_key((string) $value);
+
+                if (in_array($choice, self::CHOICE_KEYS[$key], true)) {
+                    $sanitized[$key] = $choice;
+                }
             } else {
                 $sanitized[$key] = sanitize_text_field($value);
             }
