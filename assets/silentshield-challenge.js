@@ -120,13 +120,31 @@
 		return Promise.resolve(sha256Plain(data));
 	}
 
+	// Status line of the page, announced by screen readers. Its text comes from
+	// the page, so it is in the language of the site.
+	var status = document.getElementById('f12sec-ss-status');
+	var doneText = status ? String(status.getAttribute('data-done') || '') : '';
+
 	function submit(nonce) {
 		// A person has begun answering a task on the page: do not take the page away.
 		if (window.f12secChallengeBusy) {
 			return;
 		}
 		nonceField.value = String(nonce);
-		form.submit();
+		if (!doneText) {
+			form.submit();
+			return;
+		}
+		// Say that the page is about to change, and give the screen reader a
+		// moment to begin saying it before the page goes.
+		status.textContent = doneText;
+		window.setTimeout(function () {
+			if (window.f12secChallengeBusy) {
+				status.textContent = '';
+				return;
+			}
+			form.submit();
+		}, 1000);
 	}
 
 	function batch(start) {

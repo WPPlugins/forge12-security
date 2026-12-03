@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\CsvCell;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_SecurityLog;
 
@@ -105,7 +106,7 @@ class Extension_REST_AuditLog extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -225,15 +226,17 @@ class Extension_REST_AuditLog extends BaseControllerComponent
         $csv_lines   = [];
         $csv_lines[] = 'ID,Event Type,Severity,IP Hash,User ID,Description,Details,Created At';
 
+        // Every cell through CsvCell: a description starting with = or @ would
+        // otherwise run as a formula when the file is opened in a spreadsheet.
         foreach ($rows ?: [] as $row) {
-            $csv_lines[] = implode(',', [
+            $csv_lines[] = CsvCell::line([
                 $row['id'],
-                '"' . str_replace('"', '""', $row['event_type']) . '"',
+                $row['event_type'],
                 $row['severity'],
                 $row['ip_hash'],
                 $row['user_id'],
-                '"' . str_replace('"', '""', $row['description']) . '"',
-                '"' . str_replace('"', '""', $row['details']) . '"',
+                $row['description'],
+                $row['details'],
                 $row['created_at'],
             ]);
         }

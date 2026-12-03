@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\SensitiveFiles;
 use Forge12\Security\Core\WriteAccess;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_FileChecksum;
@@ -468,7 +469,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options') && (!is_multisite() || is_super_admin());
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     public function check_file_permission(): bool
@@ -536,6 +537,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
                 'status'        => $status,
                 'matched_rule'  => $rule,
                 'matched_kind'  => $kind,
+                'matched_severity' => (string) $item->get_property_value('matched_severity'),
                 'matched_label' => '' !== $category ? Extension_Scanner_FindingGuide::label($category) : '',
                 'claimed_by'    => (string) $item->get_property_value('claimed_by'),
                 'operator_verdict' => (string) $item->get_property_value('operator_verdict'),
@@ -1390,6 +1392,15 @@ class Extension_REST_Scanner extends BaseControllerComponent
             Extension_Scanner_FileIntegrity::CONTINUE_ARGS
         );
 
+        /**
+         * Fires after all scan results were reset.
+         *
+         * The free result tables are empty when this runs. An add-on that keeps
+         * data belonging to those results (Pro: its file restore copies)
+         * discards it here, so the reset means what the privacy page says.
+         */
+        do_action('forge12_security/scanner/reset');
+
         return new \WP_REST_Response([
             'success' => true,
             'message' => __('All scan results have been reset.', 'forge12-security'),
@@ -1840,6 +1851,19 @@ class Extension_REST_Scanner extends BaseControllerComponent
                 continue;
             }
 
+            // The archive is made to be handed to somebody else (F12S-27). A
+            // file that is nothing but secrets stays here; a configuration
+            // travels with its secret values blacked out, because the injected
+            // line in it is what the reader needs to see. Decided on both the
+            // stored and the resolved name, so a symlink cannot rename it.
+            $credentials = SensitiveFiles::credential_kind($absolute) ?: SensitiveFiles::credential_kind($relative);
+
+            if ('secret' === $credentials) {
+                $manifest[] = sprintf('%-9s %s', 'refused', $relative . ' (holds credentials)');
+                $skipped++;
+                continue;
+            }
+
             $size = (int) filesize($absolute);
 
             if ($carried >= $total_limit) {
@@ -1854,6 +1878,25 @@ class Extension_REST_Scanner extends BaseControllerComponent
             if ('' === $contents && $size > 0) {
                 $manifest[] = sprintf('%-9s %s (unreadable)', 'skipped', $relative);
                 $skipped++;
+                continue;
+            }
+
+            if ('config' === $credentials) {
+                $read = strlen($contents);
+                $contents = SensitiveFiles::redact($contents);
+                $carried += strlen($contents);
+                $included++;
+                $entries['files/' . $relative] = $contents;
+
+                // No hash: it would be the hash of a file holding the secrets,
+                // and the copy in the archive is no longer that file anyway.
+                $manifest[] = sprintf(
+                    '%-9s %s (%d of %d bytes read, database credentials, keys and salts blacked out)',
+                    'redacted',
+                    $relative,
+                    $read,
+                    $size
+                );
                 continue;
             }
 
@@ -1893,10 +1936,15 @@ class Extension_REST_Scanner extends BaseControllerComponent
             'whole    the file as it is on disk',
             'cut      the beginning of it; the hash is of the whole file',
             'gone     named by a finding, no longer on disk',
-            'refused  the path did not resolve inside the installation',
+            'refused  the path did not resolve inside the installation, or the file holds credentials (.env, a database dump)',
+            'redacted a configuration file; the values of its credentials, keys and salts are replaced with [redacted]',
             'skipped  unreadable, or there was no room left',
             'record   a value read back out of the database',
             '',
+            0 === $included
+                ? ''
+                : 'The files/ entries are the reported files themselves. Source code can carry addresses,'
+                    . ' names and settings of this site — treat this archive accordingly.',
             0 === $records
                 ? ''
                 : 'The record/ entries are database values, exported because they were asked for.'
@@ -2103,6 +2151,21 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         $file_path = $entry->get_property_value('file_path');
 
+        // The view hands out the whole file (F12S-60). A file that is nothing
+        // but secrets is not shown; a configuration is shown with its secret
+        // values blacked out — it is where an operator cleans an infected
+        // wp-config.php, which the quarantine refuses to remove.
+        $absolute_path = PathMap::to_absolute($file_path);
+        $resolved = realpath($absolute_path);
+        $credentials = SensitiveFiles::credential_kind($absolute_path)
+            ?: (false !== $resolved ? SensitiveFiles::credential_kind($resolved) : '');
+
+        if ('secret' === $credentials) {
+            return new \WP_REST_Response([
+                'error' => __('This file holds credentials and is not shown here. Open it on the server if you need to read it.', 'forge12-security'),
+            ], 403);
+        }
+
         /** @var \Forge12\Security\Controller\ControllerScanner $scanner_controller */
         $scanner_controller = $app->get_controller(ControllerScanner::class);
 
@@ -2123,16 +2186,34 @@ class Extension_REST_Scanner extends BaseControllerComponent
         $result = $integrity_scanner->get_file_diff($file_path);
         $status = $entry->get_property_value('status');
 
+        if ('config' === $credentials) {
+            foreach (['original', 'current', 'diff'] as $field) {
+                if (isset($result[$field]) && is_string($result[$field])) {
+                    $result[$field] = SensitiveFiles::redact($result[$field]);
+                }
+            }
+
+            $result['redacted'] = true;
+        }
+
         if (isset($result['error'])) {
             $absolute = PathMap::to_absolute($file_path);
             if (file_exists($absolute)) {
-                $content = file_get_contents($absolute);
+                $content = (string) file_get_contents($absolute);
+
+                if ('config' === $credentials) {
+                    $content = SensitiveFiles::redact($content);
+                }
+
                 $response = [
                     'current'  => $content,
                     'original' => null,
                     'diff'     => null,
                     'notice'   => $result['error'],
                 ];
+                if ('config' === $credentials) {
+                    $response['redacted'] = true;
+                }
                 if ('suspicious' === $status) {
                     $response['signature_matches'] = $this->find_signature_matches($content);
                 }
@@ -2405,10 +2486,10 @@ class Extension_REST_Scanner extends BaseControllerComponent
      * Quarantine a suspicious file by its file checksum entry ID.
      *
      * @param \WP_REST_Request $request The REST request containing the file ID.
-     * @return \WP_REST_Response Result of the quarantine operation.
+     * @return \WP_REST_Response|\WP_Error Result of the quarantine operation; 409 for an entry point.
      * @since  3.0.0
      */
-    public function quarantine_file(\WP_REST_Request $request): \WP_REST_Response
+    public function quarantine_file(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
     {
         $app = Forge12_Security::getInstance();
         $model = new Model_FileChecksum($app);
@@ -2447,6 +2528,32 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         $result = $malware_scanner->quarantine_file($absolute_path);
 
+        return $this->file_action_response($result);
+    }
+
+    /**
+     * The answer to a quarantine or delete request.
+     *
+     * A refused entry point is a 409 with its own error code, so the screen
+     * can tell "not allowed for this file" from "something went wrong".
+     *
+     * @param array $result What the malware extension answered.
+     * @return \WP_REST_Response|\WP_Error
+     * @since  3.11.5
+     */
+    private function file_action_response(array $result): \WP_REST_Response|\WP_Error
+    {
+        $code = (string) ($result['code'] ?? '');
+
+        // A published original is refused the same way (F12S-24).
+        if (in_array($code, [SensitiveFiles::PROTECTED_CODE, SensitiveFiles::ORIGINAL_CODE], true)) {
+            return new \WP_Error(
+                $code,
+                (string) $result['message'],
+                ['status' => 409]
+            );
+        }
+
         return new \WP_REST_Response($result, $result['success'] ? 200 : 400);
     }
 
@@ -2454,10 +2561,10 @@ class Extension_REST_Scanner extends BaseControllerComponent
      * Delete a suspicious file by its file checksum entry ID.
      *
      * @param \WP_REST_Request $request The REST request containing the file ID.
-     * @return \WP_REST_Response Result of the delete operation.
+     * @return \WP_REST_Response|\WP_Error Result of the delete operation; 409 for an entry point.
      * @since  3.0.0
      */
-    public function delete_file(\WP_REST_Request $request): \WP_REST_Response
+    public function delete_file(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
     {
         $app = Forge12_Security::getInstance();
         $model = new Model_FileChecksum($app);
@@ -2496,7 +2603,7 @@ class Extension_REST_Scanner extends BaseControllerComponent
 
         $result = $malware_scanner->delete_file($absolute_path);
 
-        return new \WP_REST_Response($result, $result['success'] ? 200 : 400);
+        return $this->file_action_response($result);
     }
 
     /**
@@ -2936,6 +3043,11 @@ class Extension_REST_Scanner extends BaseControllerComponent
             'seq'        => (int) ($meta['seq'] ?? 0),
             'rules'      => (int) ($meta['rules'] ?? 0),
             'refused'    => (int) ($meta['refused'] ?? 0),
+            // A rule set past its date is no longer in force, and a withdrawn
+            // one is not "up to date" — the screen has to be able to say so.
+            'expired'    => '' !== (string) ($meta['expires'] ?? '') && !$feed->is_fresh(),
+            'withdrawn'  => (string) ($meta['withdrawn'] ?? ''),
+            'notice'     => $feed->notice(),
         ], 200);
     }
 

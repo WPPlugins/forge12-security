@@ -115,7 +115,7 @@ const RoleEnforcement = () => {
 
             {!moduleOn && (
                 <p className="f12-notice f12-notice--warning" style={{ margin: '0 0 12px' }}>
-                    {__('Two-factor authentication is switched off under Settings. Roles chosen here are stored, but nothing is required of anybody until it is switched on.', 'forge12-security')}
+                    {__('Two-factor authentication is switched off on this site. Roles chosen here are stored, but nothing is required of anybody until an administrator switches it on under Forge12 Security > Dashboard > Security Modules.', 'forge12-security')}
                 </p>
             )}
 
@@ -327,7 +327,15 @@ const TwoFactor = () => {
         { key: 'email', label: __('Email', 'forge12-security') },
         {
             key: '2fa_enabled', label: __('2FA Enabled', 'forge12-security'), width: '120px',
-            render: (v) => <StatusBadge status={v ? 'enabled' : 'disabled'} label={v ? __('Enabled', 'forge12-security') : __('Disabled', 'forge12-security')} />,
+            // The server says per row whether the login actually asks this
+            // account for a code; with the module off an enrolment is kept
+            // but protects nothing, and "Enabled" would claim otherwise.
+            render: (v, row) => {
+                if (v && row?.protected === false) {
+                    return <StatusBadge status="warning" label={__('Set up – not active (module off)', 'forge12-security')} />;
+                }
+                return <StatusBadge status={v ? 'enabled' : 'disabled'} label={v ? __('Enabled', 'forge12-security') : __('Disabled', 'forge12-security')} />;
+            },
         },
         { key: 'last_used', label: __('Last Used', 'forge12-security'), render: (v) => v || '-' },
         {
@@ -347,6 +355,13 @@ const TwoFactor = () => {
 
     const displayedRecoveryCodes = recoveryCodes || setupData?.recovery_codes || [];
 
+    // The server is the authority on whether the login asks for a code. With
+    // the module off, offering "Set Up" or showing "Enabled" would promise a
+    // protection the sign-in does not give — the screen used to do exactly
+    // that on every fresh install. Read from /2fa/status rather than from the
+    // page settings, which an editor's payload does not carry.
+    const moduleOff = userStatus?.module_enabled === false;
+
     return (
         <div className="f12-two-factor f12-animate-fade-in">
             <h2>{__('Two-Factor Authentication', 'forge12-security')}</h2>
@@ -357,6 +372,18 @@ const TwoFactor = () => {
                     <div>
                         <Skeleton width={200} height={16} />
                         <Skeleton width={150} height={14} className="f12-skeleton--mt" />
+                    </div>
+                ) : moduleOff ? (
+                    <div className="f12-notice f12-notice--warning" role="alert">
+                        <p style={{ margin: 0 }}>
+                            <strong>{__('Two-factor protection is switched off.', 'forge12-security')}</strong>{' '}
+                            {__('Signing in does not ask for a code on this site at the moment. An administrator has to switch it on under Forge12 Security > Dashboard > Security Modules.', 'forge12-security')}
+                        </p>
+                        {userStatus?.is_enabled && (
+                            <p style={{ margin: '8px 0 0' }}>
+                                {__('Your authenticator app stays linked to this account. As soon as the module is switched on, signing in asks for its code again.', 'forge12-security')}
+                            </p>
+                        )}
                     </div>
                 ) : !userStatus?.is_enabled && !setupData ? (
                     /* Not enabled - show setup button */
@@ -473,7 +500,7 @@ const TwoFactor = () => {
                     </div>
                 )}
 
-                {userStatus?.is_enabled && (
+                {userStatus?.is_enabled && !moduleOff && (
                     <div className="f12-form-group" style={{ marginTop: 16 }}>
                         <label htmlFor="f12-current-code">{__('Current authentication or recovery code', 'forge12-security')}</label>
                         <input id="f12-current-code" type="text" autoComplete="one-time-code" value={currentCode}

@@ -96,7 +96,7 @@ class Extension_REST_RestRoutes extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -166,8 +166,10 @@ class Extension_REST_RestRoutes extends BaseControllerComponent
                     'decision'     => (string) $row['decision'],
                     'hits'         => (int) $row['hits'],
                     'blocked_hits' => (int) $row['blocked_hits'],
-                    'first_seen'   => (string) $row['first_seen'],
-                    'last_seen'    => (string) $row['last_seen'],
+                    // Stored in UTC; the page prints these as they come, so
+                    // they leave here in the site's local time.
+                    'first_seen'   => '' !== (string) $row['first_seen'] ? get_date_from_gmt((string) $row['first_seen']) : '',
+                    'last_seen'    => '' !== (string) $row['last_seen'] ? get_date_from_gmt((string) $row['last_seen']) : '',
                 ];
             },
             (array) $rows
@@ -223,7 +225,7 @@ class Extension_REST_RestRoutes extends BaseControllerComponent
 
         $model = $this->model();
         $table = $model->get_table_name();
-        $now = current_time('mysql');
+        $now = current_time('mysql', true);
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.NotPrepared -- Prepared below.
         $wpdb->query(

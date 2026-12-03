@@ -29,6 +29,7 @@ require_once __DIR__ . '/Extension_REST_SilentShield.php';
 require_once __DIR__ . '/Extension_REST_RestRoutes.php';
 require_once __DIR__ . '/Extension_REST_ScanExclusions.php';
 require_once __DIR__ . '/Extension_REST_Challenge.php';
+require_once __DIR__ . '/Extension_REST_AppPasswords.php';
 
 /**
  * Main REST API controller that registers and manages all REST API extensions.
@@ -65,6 +66,7 @@ class ControllerREST extends BaseController
         $this->extensions['rest_routes'] = new Extension_REST_RestRoutes($this);
         $this->extensions['scan_exclusions'] = new Extension_REST_ScanExclusions($this);
         $this->extensions['challenge'] = new Extension_REST_Challenge($this);
+        $this->extensions['app_passwords'] = new Extension_REST_AppPasswords($this);
 
         // Pro extensions are registered via the forge12_security/rest/init hook
         do_action('forge12_security/rest/init', $this);

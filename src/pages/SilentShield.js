@@ -1005,6 +1005,26 @@ const SilentShield = () => {
                                             )}
                                         </div>
                                     )}
+                                    {part.mode && !!settings.hardening_silentshield_use_feed && (
+                                        <div className="f12-ss-part__row" style={{ marginTop: 14 }}>
+                                            <div className="f12-ss-part__text">
+                                                <strong id="f12-ss-noscript-code-title">{__('Show the unblock code without JavaScript', 'forge12-security')}</strong>
+                                                <div className="f12-ss-muted" id="f12-ss-noscript-code-text">
+                                                    {__('A visitor whose browser runs no JavaScript cannot solve the task. With this on, the task page shows such a visitor the code to ask for the challenge to be lifted. Bots without JavaScript see the code as well, so the task holds back fewer of them.', 'forge12-security')}
+                                                </div>
+                                            </div>
+                                            <label className="f12-toggle">
+                                                <input
+                                                    type="checkbox"
+                                                    checked={!!settings.hardening_silentshield_noscript_code}
+                                                    onChange={(e) => handleToggle('hardening_silentshield_noscript_code', e.target.checked)}
+                                                    aria-labelledby="f12-ss-noscript-code-title"
+                                                    aria-describedby="f12-ss-noscript-code-text"
+                                                />
+                                                <span className="f12-toggle__slider" />
+                                            </label>
+                                        </div>
+                                    )}
                                 </div>
                             );
                         })}

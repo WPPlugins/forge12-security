@@ -129,7 +129,7 @@ class Extension_REST_LiveTraffic extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -246,6 +246,15 @@ class Extension_REST_LiveTraffic extends BaseControllerComponent
 
         if (empty($ip_hash)) {
             return new \WP_REST_Response(['message' => __('No IP data available for this entry.', 'forge12-security')], 400);
+        }
+
+        // The same guard as the block list page and the log: an administrator
+        // must not lock himself out with a click on his own traffic row.
+        if (Extension_Firewall_IPBlock::is_own_address_hash((string)$ip_hash)) {
+            return new \WP_REST_Response(
+                ['message' => __('That is the address you are connecting from. Blocking it would lock you out.', 'forge12-security')],
+                400
+            );
         }
 
         $block_model = new Model_IPBlock($app);

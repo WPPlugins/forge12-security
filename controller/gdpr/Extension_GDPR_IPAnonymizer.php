@@ -62,6 +62,11 @@ class Extension_GDPR_IPAnonymizer extends BaseControllerComponent
         // `init`, not from get_client_ip(), which runs at plugins_loaded:2 on
         // every request and has no business writing to the database.
         add_action('init', [TrustedProxies::class, 'note_ignored_forwarder'], 20);
+
+        // A local proxy that names the visitor only in X-Real-IP collapses all
+        // visitors onto its own address until it is entered (since 3.11.5).
+        // Recognised here, decided by the operator in an admin notice.
+        add_action('init', [TrustedProxies::class, 'note_real_ip_only_proxy'], 20);
     }
 
     /**
@@ -142,6 +147,37 @@ class Extension_GDPR_IPAnonymizer extends BaseControllerComponent
     }
 
     /**
+     * The unit a visitor is counted and blocked by: the address for IPv4, the
+     * /64 for IPv6.
+     *
+     * Every VPS and most home connections are handed a whole IPv6 /64, so one
+     * sender can take a fresh address for every request. A limit or a block
+     * per full address is beaten that way. An IPv4 address mapped into IPv6
+     * (`::ffff:192.0.2.1`) is the IPv4 address.
+     *
+     * Only ever hashed: the result is a key, not something to show or store in
+     * the clear.
+     *
+     * @param string $ip A validated address.
+     * @return string The address itself for IPv4, `<prefix>::/64` for IPv6, the input unchanged when it is no address.
+     * @since  3.11.5
+     */
+    public static function network_key(string $ip): string
+    {
+        $packed = @inet_pton($ip);
+
+        if (false === $packed || 16 !== strlen($packed)) {
+            return $ip;
+        }
+
+        if (str_repeat("\0", 10) . "\xff\xff" === substr($packed, 0, 12)) {
+            return (string) inet_ntop(substr($packed, 12));
+        }
+
+        return inet_ntop(substr($packed, 0, 8) . str_repeat("\0", 8)) . '/64';
+    }
+
+    /**
      * Determine the address this request came from.
      *
      * REMOTE_ADDR decides, unless the connection came from something entitled
@@ -177,13 +213,22 @@ class Extension_GDPR_IPAnonymizer extends BaseControllerComponent
         //   - the peer is a configured or preset proxy, or
         //   - the peer is a private address, so something on this host or in
         //     this network terminated the request.
+        //
+        // Which header counts depends on who is in front (since 3.11.5). Until
+        // then CF-Connecting-IP and X-Real-IP were read from any proxy or
+        // private peer. A local nginx, Traefik or a load balancer pass both
+        // through as the client sent them, so behind any of those a visitor
+        // chose his own address again.
         $from_proxy = TrustedProxies::contains($remote);
 
         if (!$from_proxy && TrustedProxies::is_public($remote)) {
             return $remote;
         }
 
-        $forwarded = $this->forwarded_client_ip();
+        $forwarded = $this->forwarded_client_ip(
+            TrustedProxies::is_cloudflare($remote),
+            TrustedProxies::is_entered($remote)
+        );
 
         return '' !== $forwarded ? $forwarded : $remote;
     }
@@ -202,15 +247,17 @@ class Extension_GDPR_IPAnonymizer extends BaseControllerComponent
      * still yields the rightmost address, which is strictly better than the
      * leftmost and is what makes this safe before anything is configured.
      *
+     * @param bool $from_cloudflare Whether the connection comes from Cloudflare's edge.
+     * @param bool $from_entered    Whether the connection comes from a proxy somebody entered.
      * @return string A validated address, or an empty string when there is none.
      * @since  3.5.7
      */
-    private function forwarded_client_ip(): string
+    private function forwarded_client_ip(bool $from_cloudflare = false, bool $from_entered = false): string
     {
         // Cloudflare writes exactly one address and does not append, so there
-        // is nothing to walk. Only consulted once the caller established that
-        // the connection came from a proxy.
-        if (!empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+        // is nothing to walk. Only Cloudflare writes it: from anybody else it
+        // is whatever the client put there.
+        if ($from_cloudflare && !empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
             $cf = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP'])));
 
             if (filter_var($cf, FILTER_VALIDATE_IP)) {
@@ -246,7 +293,9 @@ class Extension_GDPR_IPAnonymizer extends BaseControllerComponent
             }
         }
 
-        if (!empty($_SERVER['HTTP_X_REAL_IP'])) {
+        // One address and no list to read from the right: only a proxy that
+        // somebody entered is known to overwrite it rather than pass it on.
+        if ($from_entered && !empty($_SERVER['HTTP_X_REAL_IP'])) {
             $real = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_X_REAL_IP'])));
 
             if (filter_var($real, FILTER_VALIDATE_IP)) {

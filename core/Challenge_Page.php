@@ -142,6 +142,7 @@ final class Challenge_Page
             . '.error{background:#fcf0f1;border:2px solid #b32d2e;color:#1d2327;padding:12px 16px;border-radius:8px;margin-bottom:16px}'
             . '.error p{margin:0}'
             . '.note{font-size:14px;color:#50575e}'
+            . '.status:empty{margin:0}'
             . '.screen-reader-text{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}'
             . '[data-js-only]{display:none}.js [data-js-only]{display:block}'
             . '@media (prefers-color-scheme:dark){'
@@ -150,6 +151,7 @@ final class Challenge_Page
             . 'input[type=text]{background:#1d2327;color:#f0f0f1;border-color:#c3c4c7}'
             . 'button{background:#f0f0f1;color:#1d2327;border-color:#f0f0f1}'
             . '.error{background:#3a2426;border-color:#f86368}'
+            . 'input:focus-visible,button:focus-visible,a:focus-visible{outline-color:#72aee6}'
             . '}'
             . '@media (prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}';
     }

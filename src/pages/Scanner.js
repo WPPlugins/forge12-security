@@ -15,6 +15,7 @@ import RuleFeed from '../components/RuleFeed';
 import useApi from '../hooks/useApi';
 import { getSection } from '../utils/extensions';
 import { formatStoredDate, parseStoredDate } from '../utils/datetime';
+import { safeHref } from '../utils/url';
 
 // --- Helpers ---
 
@@ -38,7 +39,18 @@ const getSeverity = (status) => {
 const isForeignCode = (item) => item.matched_kind === 'data_dir_exec'
     || (item.matched_kind === 'unpublished' && !(item.file_path || '').includes('wp-content/'));
 
-const severityOf = (item) => getSeverity(isForeignCode(item) ? 'suspicious' : item.status);
+// The scanner may record its own severity with a file it found by name only:
+// a hosting provider's file name in the root whose content is not verified is
+// 'medium', not critical. Only that kind reads it; malware findings keep the
+// judgement by status they always had.
+const severityStatus = { critical: 'suspicious', high: 'missing', medium: 'modified', low: 'added' };
+
+const severityOf = (item) => {
+    if (item.matched_kind === 'unpublished' && severityStatus[item.matched_severity]) {
+        return getSeverity(severityStatus[item.matched_severity]);
+    }
+    return getSeverity(isForeignCode(item) ? 'suspicious' : item.status);
+};
 
 const getFileType = (path) => {
     if (path.includes('wp-content/plugins/')) return __('Plugin', 'forge12-security');
@@ -60,6 +72,37 @@ const getFileDescription = (status, path) => {
 };
 
 const canRepair = (status) => status === 'modified' || status === 'missing';
+
+// The files WordPress starts through, relative to its root. The server refuses
+// to quarantine or delete them with a 409 (F12S-24, core/SensitiveFiles.php,
+// ENTRY_POINTS); offering the buttons would only lead to that refusal. Kept in
+// step with that list by hand — a file missing here is still refused by the
+// server, and the screen then learns it from the answer.
+const ENTRY_POINTS = [
+    'index.php', 'wp-login.php', 'wp-cron.php', 'wp-comments-post.php', 'wp-signup.php',
+    'wp-activate.php', 'wp-trackback.php', 'wp-links-opml.php', 'wp-mail.php', 'xmlrpc.php',
+    'wp-load.php', 'wp-blog-header.php', 'wp-settings.php', 'wp-config.php',
+    'wp-admin/admin-ajax.php', 'wp-admin/admin-post.php', 'wp-admin/index.php', 'wp-admin/admin.php',
+];
+
+// wp-config.php one level above WordPress lies outside the root, so it is
+// stored with its absolute path.
+const isEntryPoint = (path) => {
+    const slashed = (path || '').replace(/\\/g, '/');
+
+    if (ENTRY_POINTS.includes(slashed)) {
+        return true;
+    }
+
+    const absolute = /^(?:[a-zA-Z]:)?\//.test(slashed);
+
+    return absolute && slashed.endsWith('/wp-config.php') && !slashed.includes('/wp-content/');
+};
+
+// The protected-file refusals (409) from the quarantine and delete routes:
+// an entry point, and a file WordPress.org publishes unchanged.
+const PROTECTED_CODE = 'f12sec_protected_core_file';
+const PUBLISHED_ORIGINAL_CODE = 'f12sec_published_original_file';
 
 const formatDuration = (ms) => {
     if (!ms || ms <= 0) return '';
@@ -259,6 +302,8 @@ const Scanner = () => {
     const [diffLoading, setDiffLoading] = useState({});
     const [actionLoading, setActionLoading] = useState({});
     const [viewModal, setViewModal] = useState(null);
+    // Findings the server refused to quarantine or delete (409), by id.
+    const [protectedIds, setProtectedIds] = useState({});
     // The database finding whose record is open in full.
     const [dbRecord, setDbRecord] = useState(null);
     const [confirmAction, setConfirmAction] = useState(null);
@@ -591,6 +636,15 @@ const Scanner = () => {
 
     // --- File Actions ---
 
+    // A refused file action: the server's own words, and for an entry point
+    // the buttons go away, because asking again gets the same answer.
+    const showActionError = (id, err, fallback) => {
+        if (err?.code === PROTECTED_CODE || err?.code === PUBLISHED_ORIGINAL_CODE) {
+            setProtectedIds((prev) => ({ ...prev, [id]: { code: err.code, message: err?.message || '' } }));
+        }
+        showToast(err?.message || fallback, 'error');
+    };
+
     const handleQuarantine = async (id) => {
         setActionLoading((prev) => ({ ...prev, [id]: 'quarantine' }));
         try {
@@ -598,7 +652,7 @@ const Scanner = () => {
             showToast(res?.success ? __('File moved to quarantine.', 'forge12-security') : (res?.message || __('Quarantine failed.', 'forge12-security')), res?.success ? 'success' : 'error');
             if (res?.success && expandedId === `file-${id}`) setExpandedId(null);
             await Promise.all([loadResults(), loadSummary()]);
-        } catch { showToast(__('Failed to quarantine file.', 'forge12-security'), 'error'); }
+        } catch (err) { showActionError(id, err, __('Failed to quarantine file.', 'forge12-security')); }
         finally { setActionLoading((prev) => { const n = { ...prev }; delete n[id]; return n; }); }
     };
 
@@ -609,7 +663,7 @@ const Scanner = () => {
             showToast(res?.success ? __('File deleted permanently.', 'forge12-security') : (res?.message || __('Deletion failed.', 'forge12-security')), res?.success ? 'success' : 'error');
             if (res?.success && expandedId === `file-${id}`) setExpandedId(null);
             await Promise.all([loadResults(), loadSummary()]);
-        } catch { showToast(__('Failed to delete file.', 'forge12-security'), 'error'); }
+        } catch (err) { showActionError(id, err, __('Failed to delete file.', 'forge12-security')); }
         finally { setActionLoading((prev) => { const n = { ...prev }; delete n[id]; return n; }); }
     };
 
@@ -688,12 +742,12 @@ const Scanner = () => {
             const data = await get(`/scanner/file-integrity/diff/${id}`);
             setDiffData((prev) => ({ ...prev, [id]: data }));
             return data;
-        } catch { showToast(__('Could not load file data.', 'forge12-security'), 'error'); return null; }
+        } catch (err) { showToast(err?.message || __('Could not load file data.', 'forge12-security'), 'error'); return null; }
         finally { setDiffLoading((prev) => ({ ...prev, [id]: false })); }
     };
 
-    const handleViewFile = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'file', item, content: data.current || __('File content not available.', 'forge12-security'), signatureMatches: data.signature_matches || [] }); };
-    const handleViewDiff = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'diff', item, diff: data.diff, original: data.original, current: data.current, lineEndingsOnly: !!data.line_endings_only }); };
+    const handleViewFile = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'file', item, content: data.current || __('File content not available.', 'forge12-security'), signatureMatches: data.signature_matches || [], redacted: !!data.redacted, notice: data.notice || '' }); };
+    const handleViewDiff = async (item) => { const data = await loadFileData(item.id); if (data) setViewModal({ type: 'diff', item, diff: data.diff, original: data.original, current: data.current, lineEndingsOnly: !!data.line_endings_only, redacted: !!data.redacted, notice: data.notice || '' }); };
     const handleToggleDetails = (id) => { setExpandedId(expandedId === id ? null : id); };
 
     // --- Derived State ---
@@ -736,6 +790,22 @@ const Scanner = () => {
         persistence: { label: __('Persistence', 'forge12-security'), status: 'pending', files: 0, issues: 0 },
     };
 
+    // The server stores each step's name in whatever language was loaded when
+    // the run started, usually a cron request and so usually English. The key
+    // says which step it is; its name is looked up here, in the reader's language.
+    const STEP_LABELS = {
+        server_state: __('Server State', 'forge12-security'),
+        core_integrity: __('File Changes', 'forge12-security'),
+        malware_scan: __('Malware Scan', 'forge12-security'),
+        known_hashes: __('Unpublished Files', 'forge12-security'),
+        content_safety: __('Content Safety', 'forge12-security'),
+        public_files: __('Public Files', 'forge12-security'),
+        password_strength: __('Password Strength', 'forge12-security'),
+        vulnerability: __('Vulnerability Scan', 'forge12-security'),
+        user_audit: __('User & Option Audit', 'forge12-security'),
+        persistence: __('Persistence', 'forge12-security'),
+    };
+
     const displaySteps = scanStatus?.steps && Object.keys(scanStatus.steps).length > 0 ? scanStatus.steps : DEFAULT_STEPS;
     const calcProgress = () => {
         const keys = Object.keys(displaySteps);
@@ -770,6 +840,9 @@ const Scanner = () => {
         const isQuarantining = actionLoading[item.id] === 'quarantine';
         const isDeleting = actionLoading[item.id] === 'delete';
         const isIgnoring = actionLoading[item.id] === 'ignore';
+        const isProtected = isEntryPoint(item.file_path) || !!protectedIds[item.id];
+        // An unchanged published file has its own reason; the server words it.
+        const publishedReason = !isEntryPoint(item.file_path) && protectedIds[item.id]?.code === PUBLISHED_ORIGINAL_CODE ? protectedIds[item.id].message : '';
 
         return (
             <div key={item._id} className={`f12-result-item f12-result-item--${severity.level}${isExpanded ? ' f12-result-item--expanded' : ''}`}>
@@ -786,10 +859,15 @@ const Scanner = () => {
                     <div className="f12-result-item__actions">
                         {/* Putting the original back writes into core, plugin and
                             theme folders, which is part of Forge12 Security Pro. */}
-                        {canRepair(item.status) && typeof RepairAction === 'function' && (
+                        {/* A premium or bespoke file has no published original
+                            and arrives as suspicious; only a copy kept by the
+                            add-on can put it back. The add-on decides per file
+                            and says so with offersBackupRestore, so an older
+                            add-on never gets a repair button on malware. */}
+                        {typeof RepairAction === 'function' && (canRepair(item.status) || (item.status === 'suspicious' && RepairAction.offersBackupRestore === true)) && (
                             <RepairAction item={item} confirm={setConfirmAction} onDone={refreshAfterRepair} Icon={IconRepair} />
                         )}
-                        {(item.status === 'suspicious' || isForeignCode(item)) && (
+                        {(item.status === 'suspicious' || isForeignCode(item)) && !isProtected && (
                             <>
                                 <button className="f12-result-action" onClick={() => setConfirmAction({ message: sprintf(/* translators: %s: file path */ __('Move "%s" to encrypted quarantine? The original file will be removed and an encrypted copy is kept.', 'forge12-security'), item.file_path), action: () => handleQuarantine(item.id) })} disabled={isQuarantining || isDeleting} title={__('Quarantine', 'forge12-security')}>
                                     {isQuarantining ? <span className="f12-spinner" /> : <IconQuarantine />}<span className="f12-result-action__label">{__('QUARANTINE', 'forge12-security')}</span>
@@ -873,6 +951,11 @@ const Scanner = () => {
                         {item.what_to_do && (
                             <p className="f12-result-item__detail-info"><strong>{__('What to do:', 'forge12-security')}</strong> {item.what_to_do}</p>
                         )}
+                        {isProtected && (item.status === 'suspicious' || isForeignCode(item)) && (
+                            <p className="f12-result-item__detail-info" role="note">
+                                <strong>{__('Not quarantined or deleted:', 'forge12-security')}</strong> {publishedReason || __('WordPress starts through this file, so removing it would take the site down — and without wp-config.php anyone could set the site up again. Clean it instead: open it with "View file", remove the injected code, or replace it with a clean copy of the same WordPress version.', 'forge12-security')}
+                            </p>
+                        )}
                         <div className="f12-result-item__detail-actions">
                             <button className="f12-btn f12-btn--small" onClick={() => handleViewFile(item)} disabled={diffLoading[item.id]}>{diffLoading[item.id] && !diffData[item.id] && <span className="f12-spinner" />}{__('VIEW FILE', 'forge12-security')}</button>
                             {item.status === 'modified' && <button className="f12-btn f12-btn--small f12-btn--warning" onClick={() => handleViewDiff(item)} disabled={diffLoading[item.id]}>{diffLoading[item.id] && <span className="f12-spinner" />}{__('VIEW DIFFERENCES', 'forge12-security')}</button>}
@@ -922,7 +1005,7 @@ const Scanner = () => {
                             <div className="f12-result-item__detail-grid">
                                 {cves.map((cve, index) => (
                                     <div className="f12-result-item__detail-row" key={`${item._id}-cve-${index}`}>
-                                        <strong>{cve.link ? <a href={cve.link} target="_blank" rel="noopener noreferrer">{cve.cve}</a> : cve.cve}</strong>
+                                        <strong>{safeHref(cve.link) ? <a href={safeHref(cve.link)} target="_blank" rel="noopener noreferrer">{cve.cve}</a> : cve.cve}</strong>
                                         <span>
                                             {EXPLOIT_STATES[cve.exploitation] && (
                                                 <>
@@ -1013,9 +1096,9 @@ const Scanner = () => {
                                 </button>
                             </p>
                         )}
-                        {item.record_link && (
+                        {safeHref(item.record_link) && (
                             <p className="f12-result-item__detail-info">
-                                <a className="f12-btn f12-btn--secondary" href={item.record_link} target="_blank" rel="noopener noreferrer">
+                                <a className="f12-btn f12-btn--secondary" href={safeHref(item.record_link)} target="_blank" rel="noopener noreferrer">
                                     {__('Open this record', 'forge12-security')}
                                 </a>
                             </p>
@@ -1253,7 +1336,7 @@ const Scanner = () => {
             <h2>{__('Scanner', 'forge12-security')}</h2>
 
             {/* Stat Cards */}
-            <div className="f12-grid f12-grid--3" style={{ gridTemplateColumns: 'repeat(6, 1fr)' }}>
+            <div className="f12-grid f12-grid--stats">
                 {loading ? [0,1,2,3,4,5].map((i) => (<Card key={i}><div className="f12-stat"><Skeleton width={40} height={28} /><Skeleton width={60} height={12} className="f12-skeleton--mt" /></div></Card>)) : (
                     <>
                         <Card><div className="f12-stat"><span className="f12-stat__value" style={{ color: 'var(--f12-success)' }}>{f.clean || 0}</span><span className="f12-stat__label">{__('Clean', 'forge12-security')}</span></div></Card>
@@ -1275,7 +1358,7 @@ const Scanner = () => {
                                 <div className={`f12-scan-progress__step-icon f12-scan-progress__step-icon--${step.status}`}>
                                     {step.status === 'completed' ? '✓' : step.status === 'running' ? '↻' : step.status === 'error' ? '✕' : '—'}
                                 </div>
-                                <span className={`f12-scan-progress__step-label f12-scan-progress__step-label--${step.status}`}>{step.label}</span>
+                                <span className={`f12-scan-progress__step-label f12-scan-progress__step-label--${step.status}`}>{STEP_LABELS[key] || step.label}</span>
                                 {(step.status === 'completed' || step.status === 'running') && step.files > 0 && (
                                     <span className="f12-scan-progress__step-label" style={{ fontSize: 9, opacity: 0.6 }}>
                                         {step.files} {__('files', 'forge12-security')}{step.issues > 0 ? ` · ${step.issues} ${__('issues', 'forge12-security')}` : ''}
@@ -1423,6 +1506,14 @@ const Scanner = () => {
             )}
 
             <Modal isOpen={!!viewModal} onClose={() => setViewModal(null)} className="f12-modal--wide" title={viewModal?.type === 'diff' ? sprintf(__('Differences: %s', 'forge12-security'), viewModal?.item?.file_path || '') : sprintf(__('File: %s', 'forge12-security'), viewModal?.item?.file_path || '')} actions={<button className="f12-btn" onClick={() => setViewModal(null)}>{__('Close', 'forge12-security')}</button>}>
+                {/* Secret values blacked out by the server (F12S-60), and why
+                    only the current file is shown when no original exists. */}
+                {viewModal?.redacted && (
+                    <p className="f12-notice" role="note">{__('Passwords, keys and salts in this file are blacked out. The lines that set them stay visible, so an injected line next to them still shows.', 'forge12-security')}</p>
+                )}
+                {viewModal?.notice && (
+                    <p className="f12-text-secondary" role="note">{viewModal.notice}</p>
+                )}
                 {viewModal?.type === 'file' && <CodeViewer content={viewModal.content} filePath={viewModal.item.file_path} showSuspicious={viewModal.item.status === 'suspicious' || viewModal.item.status === 'modified' || viewModal.item.status === 'added'} signatureMatches={viewModal.signatureMatches || []} />}
                 {viewModal?.type === 'diff' && viewModal.lineEndingsOnly && (
                     <p className="f12-text-secondary" role="note">{__('The text is the same as the published file. Only the line endings differ, so no line is marked below. That happens when a file is copied in text mode or through a tool that converts line endings. The file is reported because its checksum differs.', 'forge12-security')}</p>

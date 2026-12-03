@@ -192,6 +192,12 @@ const BotVerification = () => {
                     label={__('Refresh the published address lists weekly', 'forge12-security')}
                     description={__('On by default: the lists ship with the plugin, but a list past its age limit stops disproving anyone. This fetches each vendor list once a week, from this server and never from a visitor\'s browser, so the lists do not age out between plugin updates. Switched off, nothing is fetched.', 'forge12-security')}
                 />
+                <Toggle
+                    checked={!!settings.firewall_bot_ranges_identify_site}
+                    onChange={(v) => saveSettings({ firewall_bot_ranges_identify_site: v })}
+                    label={__('Identify this site when downloading the lists', 'forge12-security')}
+                    description={__('Off: the request names only the plugin and its version. On: it also carries your site address, so the crawler operators can see who is asking.', 'forge12-security')}
+                />
             </div>
 
             {staleFeeds.length > 0 && (

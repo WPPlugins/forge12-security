@@ -33,6 +33,8 @@ foreach (['f12-security', 'forge12-security'] as $f12sec_folder) {
 
 require_once __DIR__ . '/core/PathMap.php';
 require_once __DIR__ . '/core/PrependCleanup.php';
+require_once __DIR__ . '/core/CronHooks.php';
+require_once __DIR__ . '/core/UploadsHtaccess.php';
 
 // Extended Protection first, before any file of it is touched. The directive
 // in .user.ini or .htaccess belongs to the network, and a loader deleted while
@@ -67,6 +69,7 @@ $f12sec_tables = [
     $wpdb->prefix . 'f12sec_country_blocks',
     $wpdb->prefix . 'f12sec_waf_learning',
     $wpdb->prefix . 'f12sec_ai_bot_hits',
+    $wpdb->prefix . 'f12sec_bot_hits',
     $wpdb->prefix . 'f12sec_rest_routes',
     $wpdb->prefix . 'f12sec_live_traffic',
 ];
@@ -82,7 +85,6 @@ delete_option('f12sec_rest_route_decisions');
 delete_option('f12_security_scan_exclusions');
 delete_option('f12_security_file_blocks');
 delete_option('f12_security_file_allowed');
-wp_clear_scheduled_hook('f12sec_root_watch');
 delete_option('f12_security_scan_exclusion_hints');
 delete_option('f12_security_scan_serial');
 delete_option('f12_security_version');
@@ -91,6 +93,7 @@ delete_option('f12_security_rate_limit_whitelist');
 delete_option('f12_security_2fa_enforced_roles');
 delete_option('f12_security_maxmind_license_key');
 delete_option('f12_security_geoip_last_update');
+delete_option('f12_security_geoip_last_update_tz');
 delete_option('f12_security_monitoring_token');
 delete_option('f12_security_monitoring_panel_url');
 delete_option('f12_security_monitoring_site_id');
@@ -113,6 +116,7 @@ delete_option('f12sec_ss_feed_meta');
 delete_option('f12sec_ss_feed_offset');
 delete_option('f12sec_ss_feed_failed');
 delete_option('f12sec_alert_prompt');
+delete_option('f12sec_real_ip_proxy');
 
 // Written by the Pro add-on, cleaned up here as well as there: a site that
 // removes Pro by deleting its folder never runs Pro's uninstall, and the
@@ -143,28 +147,9 @@ $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name LIKE
 // phpcs:ignore WordPress.DB.DirectDatabaseQuery -- Uninstall cleanup requires direct queries.
 $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $f12sec_like_timeout));
 
-// Clear scheduled hooks
-wp_clear_scheduled_hook('f12sec_vault_migrate');
-wp_clear_scheduled_hook('f12sec_file_integrity_scan');
-wp_clear_scheduled_hook('f12sec_db_integrity_scan');
-wp_clear_scheduled_hook('f12sec_rate_limit_cleanup');
-wp_clear_scheduled_hook('f12sec_ip_block_cleanup');
-wp_clear_scheduled_hook('f12sec_log_cleanup');
-wp_clear_scheduled_hook('f12sec_geoip_update');
-wp_clear_scheduled_hook('f12sec_live_traffic_cleanup');
-wp_clear_scheduled_hook('f12sec_notification_digest');
-wp_clear_scheduled_hook('f12sec_file_scan_chunk');
-wp_clear_scheduled_hook('f12sec_cron_heartbeat');
-wp_clear_scheduled_hook('f12sec_db_scan_chunk');
-wp_clear_scheduled_hook('f12sec_learning_mode_end');
-wp_clear_scheduled_hook('f12sec_monitoring_outbox_retry');
-wp_clear_scheduled_hook('f12sec_malware_scan');
-wp_clear_scheduled_hook('f12sec_vulnerability_scan');
-wp_clear_scheduled_hook('f12sec_db_scan');
-wp_clear_scheduled_hook('f12sec_ai_bot_cleanup');
-wp_clear_scheduled_hook('f12sec_pro_file_scan');
-wp_clear_scheduled_hook('f12sec_ss_send');
-wp_clear_scheduled_hook('f12sec_ss_feed_fetch');
+// Clear scheduled hooks: one list for uninstall and deactivation, checked
+// against every scheduling call in the code by CronHooksListTest.
+\Forge12\Security\Core\CronHooks::clear_all();
 
 // Extended Protection: the configuration always, the loader unless PHP may
 // still be naming it (see above). Both uploads/ and, for installations older
@@ -216,8 +201,14 @@ if (WP_Filesystem()) {
     if ($wp_filesystem->exists($f12sec_htaccess_path)) {
         $f12sec_content = $wp_filesystem->get_contents($f12sec_htaccess_path);
         if ($f12sec_content !== false) {
-            $f12sec_content = preg_replace('/# Forge12 Security.*?(?=\n\n|\z)/s', '', $f12sec_content);
-            $wp_filesystem->put_contents($f12sec_htaccess_path, trim($f12sec_content), FS_CHMOD_FILE);
+            // Every shape the block has had, not "marker to first blank line":
+            // that left the second half of the older two-part block behind.
+            $f12sec_content = \Forge12\Security\Core\UploadsHtaccess::strip((string) $f12sec_content);
+            if ('' === $f12sec_content) {
+                $wp_filesystem->delete($f12sec_htaccess_path);
+            } else {
+                $wp_filesystem->put_contents($f12sec_htaccess_path, $f12sec_content . "\n", FS_CHMOD_FILE);
+            }
         }
     }
 }

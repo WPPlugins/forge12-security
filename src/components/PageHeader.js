@@ -1,6 +1,6 @@
 import { useEffect, useState } from '@wordpress/element';
 import { Link, useLocation } from 'react-router-dom';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import { ChevronRight, IdCard, ShieldAlert } from 'lucide-react';
 import api from '../utils/api';
 import { ROUTES } from '../utils/constants';
@@ -66,10 +66,18 @@ const PageHeader = () => {
                     <ShieldAlert size={14} aria-hidden="true" />
                     <span>
                         {sprintf(
-                            /* translators: 1: number of refused requests, 2: minutes */
-                            __('Attack in progress: %1$d requests turned away in %2$d minutes', 'forge12-security'),
-                            attack.count,
-                            attack.window
+                            /* translators: 1: "5 requests turned away", 2: "10 minutes" */
+                            __('Attack in progress: %1$s in %2$s', 'forge12-security'),
+                            sprintf(
+                                /* translators: %d: number of refused requests */
+                                _n('%d request turned away', '%d requests turned away', attack.count, 'forge12-security'),
+                                attack.count
+                            ),
+                            sprintf(
+                                /* translators: %d: length of the time window in minutes */
+                                _n('%d minute', '%d minutes', attack.window, 'forge12-security'),
+                                attack.window
+                            )
                         )}
                     </span>
                 </Link>

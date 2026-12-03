@@ -511,8 +511,6 @@ class ScanExclusions
     public static function always(): array
     {
         $content = self::relative(PathMap::content_dir());
-        $plugins = self::relative(PathMap::plugins_dir());
-        $uploads = wp_upload_dir(null, false);
         $rows = [];
 
         // Named, not only pathed. On the page these sit under one another, and
@@ -531,20 +529,35 @@ class ScanExclusions
             'reason' => __('Its signature list holds attack patterns as data, which is exactly what a scanner must not judge — it would report itself on every scan.', 'forge12-security'),
         ];
 
-        if (is_dir(PathMap::plugins_dir() . '/f12-security-pro')) {
+        // Only the folder Pro is actually running from. A folder that merely
+        // carries the name is scanned like any other: it is where somebody who
+        // knows this product would put a shell.
+        $pro = self::pro_dir();
+
+        if ('' !== $pro) {
             $rows[] = [
                 'label'  => __('Forge12 Security Pro', 'forge12-security'),
-                'path'   => $plugins . '/f12-security-pro',
+                'path'   => self::relative($pro),
                 'reason' => __('The same reason as above: it carries rules and signatures as data.', 'forge12-security'),
             ];
         }
 
-        if (empty($uploads['error']) && !empty($uploads['basedir'])) {
-            $rows[] = [
-                'label'  => __('This plugin\'s working directory', 'forge12-security'),
-                'path'   => self::relative($uploads['basedir'] . '/f12-security'),
-                'reason' => __('Quarantine and backups live here — a different place from the program directory above. A quarantined backdoor found again by the scan that quarantined it is a report nobody can act on.', 'forge12-security'),
-            ];
+        // The working directory itself is scanned; quarantined files there are
+        // encrypted and cannot match anything. Only the firewall loader is
+        // exempt, by its exact name.
+        $loader_labels = [
+            __('Firewall loader (Extended Protection)', 'forge12-security'),
+            __('Firewall loader configuration (Extended Protection)', 'forge12-security'),
+        ];
+
+        foreach (array_values(self::own_loader_files()) as $i => $file) {
+            if (is_file($file)) {
+                $rows[] = [
+                    'label'  => $loader_labels[$i] ?? basename($file),
+                    'path'   => self::relative($file),
+                    'reason' => __('Written by Forge12 Security Pro and run before every request; it holds firewall rules as data. Only this file is exempt, every other PHP file in the working directory is scanned.', 'forge12-security'),
+                ];
+            }
         }
 
         // Only when they are actually there. Before 3.4.6 quarantine and
@@ -570,7 +583,7 @@ class ScanExclusions
             'reason' => __('What WordPress keeps of a plugin while it updates it. The same files are examined where they really live, so a finding here would be the same one twice.', 'forge12-security'),
         ];
 
-        if (is_dir(PathMap::content_dir() . '/wflogs')) {
+        if (self::foreign_store_in_use('wflogs')) {
             $rows[] = [
                 'label'  => __('Wordfence\'s signature store', 'forge12-security'),
                 'path'   => $content . '/wflogs',
@@ -578,7 +591,7 @@ class ScanExclusions
             ];
         }
 
-        if (is_dir(PathMap::content_dir() . '/imunify-security')) {
+        if (self::foreign_store_in_use('imunify-security')) {
             $rows[] = [
                 'label'  => __('Imunify\'s rule store', 'forge12-security'),
                 'path'   => $content . '/imunify-security',
@@ -587,6 +600,70 @@ class ScanExclusions
         }
 
         return $rows;
+    }
+
+    /**
+     * Another security product's store below wp-content => the plugin folder that writes it.
+     *
+     * @since 3.11.5
+     */
+    private const FOREIGN_STORES = [
+        'wflogs'           => 'wordfence',
+        'imunify-security' => 'imunify-security',
+    ];
+
+    /**
+     * The folder Forge12 Security Pro is running from, or '' when it is not running.
+     *
+     * Asked of Pro's own constant rather than of a folder name: a folder called
+     * f12-security-pro proves nothing about what is inside it.
+     *
+     * @return string Absolute path without trailing slash, or ''.
+     * @since  3.11.5
+     */
+    public static function pro_dir(): string
+    {
+        if (!defined('F12_SECURITY_PRO_DIR') || !is_string(F12_SECURITY_PRO_DIR) || '' === F12_SECURITY_PRO_DIR) {
+            return '';
+        }
+
+        return untrailingslashit(wp_normalize_path(F12_SECURITY_PRO_DIR));
+    }
+
+    /**
+     * This plugin's own PHP files in its working directory, by exact path.
+     *
+     * The firewall loader Pro writes there and its configuration. Everything
+     * else in the working directory is scanned: quarantined files are
+     * encrypted, the guard stubs hold nothing, and any other PHP file there
+     * was not put there by this plugin.
+     *
+     * @return string[] Absolute paths with forward slashes.
+     * @since  3.11.5
+     */
+    public static function own_loader_files(): array
+    {
+        $waf = wp_normalize_path(Forge12_Security::getInstance()->data_dir_path('waf'));
+
+        return [$waf . 'waf-loader.php', $waf . 'waf-loader-config.php'];
+    }
+
+    /**
+     * Whether another product's store below wp-content is there and that product is installed.
+     *
+     * A store without its product is a folder anybody could have made.
+     *
+     * @param string $store Folder name below wp-content.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function foreign_store_in_use(string $store): bool
+    {
+        $owner = self::FOREIGN_STORES[$store] ?? '';
+
+        return '' !== $owner
+            && is_dir(PathMap::content_dir() . '/' . $store)
+            && KnownArtifacts::folder_installed($owner);
     }
 
     /**

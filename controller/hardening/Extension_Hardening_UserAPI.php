@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\LogText;
+use Forge12\Security\Core\RequestInput;
 use Forge12\Security\Core\ServiceAllowlist;
 use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Forge12_Security;
@@ -77,8 +78,18 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
      */
     public function block_user_enum_redirect(string|false $redirect_url, string $requested_url): string|false
     {
-        if (preg_match('/\?author=(\d+)/i', $requested_url)) {
-            return false;
+        // Any author parameter, in any position and however it is encoded —
+        // the query is parsed the way PHP fills $_GET, which is what
+        // canonical.php reads. A regex for "?author=<digits>" let
+        // ?x=1&author=1 and ?author=%31 through (F12S-42).
+        $query = (string) wp_parse_url($requested_url, PHP_URL_QUERY);
+
+        if ('' !== $query) {
+            parse_str($query, $args);
+
+            if (array_key_exists('author', array_change_key_case($args, CASE_LOWER))) {
+                return false;
+            }
         }
 
         return $redirect_url;
@@ -136,36 +147,50 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
             return $result;
         }
 
+        // Shown in the log and handed to the filter below, as before. It is not
+        // what the decision is made on.
         $request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
 
-        $decision = Model_RestRoute::decision_for($request_uri, $this->routes_typed_by_hand());
+        // The route WordPress dispatches to: from the POST body, the query or
+        // the path, decoded, lower-cased. Deciding on the sanitised URI let
+        // /wp/v2/USERS, ?rest_route=/wp/v2/%75sers and a POST body with
+        // rest_route past a route closed on the page (F12S-13). Empty only
+        // when this filter runs outside a request WordPress serves as REST.
+        $route = RequestInput::rest_route();
+
+        if ('' === $route) {
+            $route = Model_RestRoute::normalise(RequestInput::uri());
+        }
+
+        $decision = Model_RestRoute::decision_for_route($route, $this->routes_typed_by_hand());
 
         // Closed by hand. Applies whether or not the global restriction is on:
         // an operator who shuts one route has said something more specific than
         // the switch, and a route they closed must not reopen because they
         // later turned the switch off.
         if (Model_RestRoute::DECISION_BLOCK === $decision) {
-            return $this->refuse($request_uri);
+            return $this->refuse($request_uri, $route);
         }
 
         $settings = Forge12_Security::getInstance()->get_settings();
 
         if (empty($settings['hardening_restrict_rest_api'])) {
-            $this->record_route($request_uri, false);
+            $this->record_route($route, false);
 
             return $result;
         }
 
         // Opened by hand, on the page or in the settings field.
         if (Model_RestRoute::DECISION_ALLOW === $decision) {
-            $this->record_route($request_uri, false);
+            $this->record_route($route, false);
 
             return $result;
         }
 
-        // Allow oembed endpoints for external embeds
-        if (strpos($request_uri, '/oembed/') !== false) {
-            $this->record_route($request_uri, false);
+        // Allow oembed endpoints for external embeds. The route, not the URL:
+        // a "/oembed/" anywhere in the query opened every other route.
+        if (str_starts_with(strtolower($route), '/oembed/')) {
+            $this->record_route($route, false);
 
             return $result;
         }
@@ -177,13 +202,13 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
         // setting off, which is what the site that reported this ended up
         // doing.
         if (TrustedIPs::is_current_request_trusted()) {
-            $this->record_route($request_uri, false);
+            $this->record_route($route, false);
 
             return $result;
         }
 
         if (ServiceAllowlist::is_current_request_allowed()) {
-            $this->record_route($request_uri, false);
+            $this->record_route($route, false);
 
             return $result;
         }
@@ -206,24 +231,25 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
          * @param string $request_uri The requested URI.
          */
         if (apply_filters('forge12_security/hardening/allow_anonymous_rest', false, $request_uri)) {
-            $this->record_route($request_uri, false);
+            $this->record_route($route, false);
 
             return $result;
         }
 
-        return $this->refuse($request_uri);
+        return $this->refuse($request_uri, $route);
     }
 
     /**
      * Refuse one anonymous REST request, and write down that it happened.
      *
-     * @param string $request_uri The requested URI.
+     * @param string $request_uri The requested URI, for the log.
+     * @param string $route       The route the decision was made on, for the observed list.
      * @return \WP_Error The refusal.
      * @since  3.7.0
      */
-    private function refuse(string $request_uri): \WP_Error
+    private function refuse(string $request_uri, string $route): \WP_Error
     {
-        $this->record_route($request_uri, true);
+        $this->record_route($route, true);
         $this->log_rest_block($request_uri);
 
         return new \WP_Error(
@@ -241,12 +267,12 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
     /**
      * Note that a route was asked for, and how it was answered.
      *
-     * @param string $request_uri The requested URI.
-     * @param bool   $blocked     Whether the request was refused.
+     * @param string $route   The requested route.
+     * @param bool   $blocked Whether the request was refused.
      * @return void
      * @since  3.7.0
      */
-    private function record_route(string $request_uri, bool $blocked): void
+    private function record_route(string $route, bool $blocked): void
     {
         $settings = Forge12_Security::getInstance()->get_settings();
 
@@ -254,7 +280,7 @@ class Extension_Hardening_UserAPI extends BaseControllerComponent
             return;
         }
 
-        (new Model_RestRoute(Forge12_Security::getInstance()))->record($request_uri, $blocked);
+        (new Model_RestRoute(Forge12_Security::getInstance()))->record($route, $blocked);
     }
 
     /**

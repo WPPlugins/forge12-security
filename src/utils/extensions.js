@@ -42,10 +42,26 @@ export function registerSection(page, section, component) {
 /**
  * Get all registered Pro routes.
  *
- * @returns {Array} Array of route objects
+ * @return {Array} Array of route objects
  */
 export function getRegisteredRoutes() {
     return routes;
+}
+
+/**
+ * Registered routes whose path this plugin does not already own.
+ *
+ * Pages that moved here from Pro (DDoS protection, and the file, database and
+ * vulnerability checks now on the Scanner page) are still registered by Pro
+ * versions that predate the move. Their route is never rendered — this
+ * plugin's own route comes first — so listing them only put a second entry of
+ * the same name into the sidebar, or one that led somewhere else.
+ *
+ * @param {string[]} ownPaths - Paths this plugin routes itself, redirects included
+ * @return {Array} Array of route objects
+ */
+export function getAddedRoutes(ownPaths) {
+    return routes.filter((route) => !ownPaths.includes(route.path));
 }
 
 /**
@@ -67,4 +83,18 @@ export function getSection(page, section) {
  */
 export function getSections(page) {
     return sections[page] || {};
+}
+
+/**
+ * Whether Forge12 Security Pro is part of this page.
+ *
+ * Pro's script registers its routes and sections before this app renders,
+ * whatever the state of the licence. A control whose code lives in Pro is
+ * shown when Pro is here; asking the licence instead would put a payment
+ * check in front of the screen, which is not this plugin's decision.
+ *
+ * @return {boolean} True when Pro has registered anything.
+ */
+export function isProPresent() {
+    return routes.length > 0 || Object.keys(sections).length > 0;
 }

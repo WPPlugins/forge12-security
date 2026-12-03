@@ -53,6 +53,17 @@ final class DatabaseRecord
     private const KEEP_BYTES = 262144;
 
     /**
+     * How long a copy is kept, in seconds.
+     *
+     * A kept copy is the old value of a record that was edited or removed —
+     * often because it held something it should not, credentials included.
+     * Thirty days is long enough to notice a mistake and put the value back by
+     * hand; after that it is only a copy of something that was taken out on
+     * purpose (F12S-64).
+     */
+    public const KEEP_SECONDS = 30 * DAY_IN_SECONDS;
+
+    /**
      * Options that must not be deleted from here: without them the site does not load.
      */
     private const PROTECTED_OPTIONS = [
@@ -332,7 +343,51 @@ final class DatabaseRecord
     {
         $stored = get_option(self::BACKUP_OPTION, []);
 
-        return is_array($stored) ? $stored : [];
+        return is_array($stored) ? self::fresh($stored) : [];
+    }
+
+    /**
+     * The copies that are still within their keeping period.
+     *
+     * @param array $kept As stored.
+     * @return array The same list without the expired copies.
+     */
+    private static function fresh(array $kept): array
+    {
+        $cutoff = time() - self::KEEP_SECONDS;
+
+        return array_values(array_filter(
+            $kept,
+            static fn($copy): bool => is_array($copy) && (int) ($copy['at'] ?? 0) > $cutoff
+        ));
+    }
+
+    /**
+     * Remove expired copies from the database, not only from the screen.
+     *
+     * Runs with the daily log cleanup. When nothing is left the option goes.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    public static function prune(): void
+    {
+        $stored = get_option(self::BACKUP_OPTION, null);
+
+        if (!is_array($stored)) {
+            return;
+        }
+
+        $fresh = self::fresh($stored);
+
+        if ([] === $fresh) {
+            delete_option(self::BACKUP_OPTION);
+            return;
+        }
+
+        if (count($fresh) !== count($stored)) {
+            update_option(self::BACKUP_OPTION, $fresh, false);
+        }
     }
 
     private static function raw(array $location): ?string

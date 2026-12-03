@@ -36,6 +36,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Forge12_Security;
+use Forge12\Security\Model\Model_BotHit;
 
 class Extension_REST_Privacy extends BaseControllerComponent
 {
@@ -89,7 +90,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -280,6 +281,25 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'schedule'  => __('A daily scheduled task removes anything older.', 'forge12-security'),
             ],
             [
+                'id'        => 'bot_stats',
+                'label'     => __('Bot statistics', 'forge12-security'),
+                'table'     => $wpdb->prefix . 'f12sec_bot_hits',
+                'active'    => !empty($s['firewall_bot_detection']),
+                'personal'  => false,
+                'purpose'   => __('Counting requests from visitors that call themselves a known crawler, and whether the bot check confirmed or disproved the name.', 'forge12-security'),
+                'fields'    => [
+                    __('Name and vendor the crawler claimed, per day how often, how many were verified, forged or not checkable, and how many were shown the challenge', 'forge12-security'),
+                    __('When it was last seen', 'forge12-security'),
+                    __('No IP address and no visitor identifier is stored here.', 'forge12-security'),
+                ],
+                'retention' => sprintf(
+                    /* translators: %d: number of days */
+                    _n('Deleted automatically after %d day.', 'Deleted automatically after %d days.', Model_BotHit::RETENTION_DAYS, 'forge12-security'),
+                    Model_BotHit::RETENTION_DAYS
+                ),
+                'schedule'  => __('A daily scheduled task removes anything older.', 'forge12-security'),
+            ],
+            [
                 // A cookie, not a table. Listed all the same: the page is a
                 // list of what this plugin leaves on a visitor's device.
                 'id'        => 'silentshield_pass_cookie',
@@ -296,6 +316,22 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 ],
                 'retention' => __('Valid for 30 minutes. It expires on its own; nothing is stored on the server.', 'forge12-security'),
                 'schedule'  => __('No scheduled task: the browser discards it when it expires.', 'forge12-security'),
+            ],
+            [
+                // The second half of the ticket the custom login address hands
+                // out; the first half is a short-lived transient on the server.
+                'id'        => 'login_ticket_cookie',
+                'label'     => __('Login address ticket cookie', 'forge12-security'),
+                'table'     => 'cookie: ' . Extension_Hardening_LoginURL::TICKET_COOKIE,
+                'active'    => Forge12_Security::getInstance()->is_module_enabled('hardening')
+                    && '' !== Extension_Hardening_LoginURL::normalize_slug((string) ($s['hardening_custom_login_slug'] ?? '')),
+                'personal'  => true,
+                'purpose'   => __('Letting the browser that opened the custom login address reach the login page for a few minutes. Strictly necessary for signing in while the login page is moved.', 'forge12-security'),
+                'fields'    => [
+                    __('A random value with no meaning of its own. On the server it is kept together with a keyed hash of the IP address and browser identification, so the ticket only works for the browser that received it.', 'forge12-security'),
+                ],
+                'retention' => __('Valid for 5 minutes, in the browser and on the server.', 'forge12-security'),
+                'schedule'  => __('No scheduled task: both halves expire on their own.', 'forge12-security'),
             ],
             [
                 'id'        => 'challenge_pass',
@@ -351,6 +387,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'fields'    => [
                     __('Sample values taken from requests. These can contain anything a visitor submitted in a form, so treat this store as containing personal data while it is running.', 'forge12-security'),
                     __('Which parameter the sample came from and how often it was seen', 'forge12-security'),
+                    __('For each sample, up to five short network tags: the first eight characters of a keyed hash of the anonymised address (IPv4 up to the third number, IPv6 the first four groups). They show how many networks sent the same thing; the address itself is not stored.', 'forge12-security'),
                 ],
                 'retention' => __('No automatic deletion. Learning mode is meant to run for a limited period and the collected samples are discarded when you end it.', 'forge12-security'),
                 'schedule'  => __('Ended and cleared by hand on the Firewall page. Do not leave it running longer than you need it.', 'forge12-security'),
@@ -391,15 +428,16 @@ class Extension_REST_Privacy extends BaseControllerComponent
             [
                 'id'        => 'scanner',
                 'label'     => __('Scanner results', 'forge12-security'),
-                'table'     => $wpdb->prefix . 'f12sec_file_checksums, ' . $wpdb->prefix . 'f12sec_file_inventory, ' . $wpdb->prefix . 'f12sec_database_findings, ' . $wpdb->prefix . 'f12sec_plugin_status',
+                'table'     => $wpdb->prefix . 'f12sec_file_checksums, ' . $wpdb->prefix . 'f12sec_file_inventory, ' . $wpdb->prefix . 'f12sec_database_findings, ' . $wpdb->prefix . 'f12sec_plugin_status, ' . $wpdb->prefix . 'options: f12_security_db_removed',
                 'active'    => $this->module('file_scanner') || $this->module('db_scanner'),
                 'personal'  => false,
                 'purpose'   => __('Recording which files and database records were examined and what was found.', 'forge12-security'),
                 'fields'    => [
                     __('File paths, checksums, and findings about the site\'s own files and content', 'forge12-security'),
                     __('No visitor data. A database finding can quote the record it concerns, so if that record contains personal data — a comment, for instance — the quotation does too.', 'forge12-security'),
+                    __('When a record is edited or removed from the scan results, a copy of its previous value (at most ten copies), so a mistake can be undone. That copy can contain personal data or credentials if the record did.', 'forge12-security'),
                 ],
-                'retention' => __('A finding is deleted once a scan no longer reproduces it. Results are otherwise kept until the file or record is dealt with.', 'forge12-security'),
+                'retention' => __('A finding is deleted once a scan no longer reproduces it. Results are otherwise kept until the file or record is dealt with. A kept copy of an edited or removed record is deleted after 30 days.', 'forge12-security'),
                 'schedule'  => __('Cleared with each scan.', 'forge12-security'),
             ],
             [
@@ -475,13 +513,13 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'table'     => $wpdb->prefix . 'f12sec_file_backups',
                 'active'    => $this->module('file_scanner'),
                 'personal'  => false,
-                'purpose'   => __('Keeping a copy of each scanned file, so a file an attacker changed can be put back.', 'forge12-security'),
+                'purpose'   => __('Keeping a copy of program files WordPress.org publishes no original for, such as premium plugins and custom themes, so such a file can be put back after an attacker changed it.', 'forge12-security'),
                 'fields'    => [
                     __('A compressed copy of the site\'s own program files, with their paths and checksums', 'forge12-security'),
                     __('No visitor data. What a copy contains is whatever you have installed.', 'forge12-security'),
                 ],
-                'retention' => __('No automatic deletion. The copies are discarded when you reset the file baseline on the Scanner page.', 'forge12-security'),
-                'schedule'  => __('Cleared by hand, when the baseline is reset.', 'forge12-security'),
+                'retention' => __('At most three copies of each file and 50 MB in total; the oldest copy of each file is always kept, newer ones are removed first. All copies are discarded when you use Reset All Scans on the Settings page.', 'forge12-security'),
+                'schedule'  => __('Trimmed at the end of each completed scan, and cleared completely when the scan results are reset.', 'forge12-security'),
             ];
             $stores[] = [
                 'id'        => 'geo_and_range_blocks',
@@ -680,12 +718,16 @@ class Extension_REST_Privacy extends BaseControllerComponent
             [
                 'id'            => 'bot_ranges',
                 'label'         => __('Crawler address lists', 'forge12-security'),
-                'host'          => 'developers.google.com, www.bing.com, duckduckgo.com, openai.com, claude.com, www.perplexity.ai, search.developer.apple.com, www.cloudflare.com, uptimerobot.com, jetpack.com',
+                'host'          => 'developers.google.com, www.bing.com, duckduckgo.com, openai.com, claude.com, www.perplexity.ai, search.developer.apple.com, uptimerobot.com, jetpack.com',
                 'active'        => !empty($s['firewall_bot_ranges_autoupdate']),
                 'personal_data' => false,
                 'browser_side'  => false,
                 'third_country' => true,
-                'data'          => __('Once a week the address lists that crawler operators publish about themselves are downloaded to your server, so a real crawler can be told from an impostor. The request carries only the plugin\'s user agent, which names your site. No visitor data. Switch it off under Firewall, Bot verification; the lists shipped with the plugin are then used until they age out.', 'forge12-security'),
+                // What the request carries depends on a switch, and the page
+                // says which: the site address only when it was turned on.
+                'data'          => !empty($s['firewall_bot_ranges_identify_site'])
+                    ? __('Once a week the address lists that crawler operators publish about themselves are downloaded to your server, so a real crawler can be told from an impostor. You chose to identify the site: the request names the plugin, its version and the address of this website. No visitor data. Switch it off under Firewall, Bot verification; the lists shipped with the plugin are then used until they age out.', 'forge12-security')
+                    : __('Once a week the address lists that crawler operators publish about themselves are downloaded to your server, so a real crawler can be told from an impostor. The request names only the plugin and its version, not your site. No visitor data. Switch it off under Firewall, Bot verification; the lists shipped with the plugin are then used until they age out.', 'forge12-security'),
             ],
             [
                 'id'            => 'vulnerability',
@@ -706,6 +748,18 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'browser_side'  => false,
                 'third_country' => false,
                 'data'          => __('The site address and, for Pro, the licence key, in order to check for updates and validate the licence. No visitor data.', 'forge12-security'),
+            ],
+            [
+                // A request of its own, separate from the licence check:
+                // Extension_Scanner_SignatureFeed::fetch(), twice a day.
+                'id'            => 'signature_feed',
+                'label'         => __('Signed rule feed', 'forge12-security'),
+                'host'          => 'api.forge12.com',
+                'active'        => !empty($s['signature_feed_enabled']),
+                'personal_data' => false,
+                'browser_side'  => false,
+                'third_country' => false,
+                'data'          => __('Twice a day your server asks for the current signed malware and firewall rule set and applies it only after its signature checks out. Sent without a licence key: the plugin version and the tag of the rule set already held. With a licence key: the key, the tag of the rule set, and the WordPress version and address of this website, to validate it. No visitor data.', 'forge12-security'),
             ],
         ];
 
@@ -817,7 +871,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
             'transfers'    => $this->transfers(),
             'rights'       => [
                 'export' => __('An export request made through Tools → Export Personal Data includes this plugin\'s data for the account concerned.', 'forge12-security'),
-                'erase'  => __('An erasure request made through Tools → Erase Personal Data removes it. Both are registered with WordPress\'s own privacy tools, so you do not need a separate process for them.', 'forge12-security'),
+                'erase'  => __('An erasure request made through Tools → Erase Personal Data deletes Live Traffic entries and access requests and removes name, e-mail address and user ID from the security log. The log entries themselves and the account\'s two-factor setup are kept, and the result of the request says so. Both are registered with WordPress\'s own privacy tools, so you do not need a separate process for them.', 'forge12-security'),
             ],
             'locale'       => determine_locale(),
         ], 200);
@@ -905,11 +959,13 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'live_traffic' => sprintf('Zugriffsanzeige (IP-Adresse, aufgerufene Adresse, Browserkennung, Herkunftsseite, ggf. Benutzerkennung, Land): automatische Löschung nach %d Stunden.', $traffic_hours),
                 'rate_limits'  => 'Anfragebegrenzung (IP-Adresse als Hashwert, Zähler): wird mit Ablauf des jeweiligen Zeitfensters verworfen, eine darüber hinausgehende Speicherung findet nicht statt.',
                 'ai_bots'      => sprintf('Statistik zu KI-Crawlern (Name des Crawlers, Anzahl der Zugriffe): automatische Löschung nach %d Tagen; IP-Adressen werden hierbei nicht gespeichert.', $bot_days),
+                'bot_stats'    => sprintf('Statistik zu Crawlern (angegebener Name und Anbieter, Anzahl der Zugriffe und Ergebnis der Echtheitsprüfung): automatische Löschung nach %d Tagen; IP-Adressen werden hierbei nicht gespeichert.', Model_BotHit::RETENTION_DAYS),
                 'silentshield_pass_cookie' => 'Cookie f12sec_ss_pass (Prüfbescheinigung der Besucherprüfung): enthält nur eine signierte Ablaufzeit und keine Kennung, ist für die Durchführung der Prüfung technisch erforderlich und läuft nach 30 Minuten ab; es wird nur im Durchsetzungsmodus nach gelöster Prüfung gesetzt.',
+                'login_ticket_cookie' => 'Cookie f12sec_login_ticket (Zugang zur verlegten Anmeldeseite): enthält nur einen Zufallswert, der serverseitig mit einem verschlüsselten Hashwert aus IP-Adresse und Browserkennung verknüpft ist; technisch erforderlich für die Anmeldung, solange die Anmeldeseite verlegt ist; beide Teile verfallen nach 5 Minuten.',
                 'challenge_pass' => 'Prüfnachweis der Challenge (Hash aus Netzpräfix und Browserkennung, Zähler): Speicherung für 15 bis 30 Minuten zur Durchführung der Prüfung; kein Cookie, keine Speicherung der IP-Adresse.',
                 'challenge_requests' => 'Hilfeanfragen der Challenge (Referenz, Hash des Besuchers, freiwillig E-Mail-Adresse und Nachricht): E-Mail-Adresse und Nachricht werden mit der Entscheidung gelöscht, die Anfrage selbst nach 90 Tagen; Ausnahmen enden mit ihrem Ablaufdatum.',
                 'two_factor'   => 'Zwei-Faktor-Authentifizierung (Benutzerkennung, verschlüsseltes Geheimnis): Speicherung für die Dauer der Aktivierung durch die betroffene Person; Löschung bei Deaktivierung oder Löschung des Benutzerkontos.',
-                'waf_learning' => 'Lernmodus der Firewall (Stichproben aus Anfragen, die von Besuchern übermittelte Eingaben enthalten können): keine automatische Löschung; die Daten werden mit Beendigung des Lernmodus verworfen.',
+                'waf_learning' => 'Lernmodus der Firewall (Stichproben aus Anfragen, die von Besuchern übermittelte Eingaben enthalten können; je Stichprobe bis zu fünf gekürzte Netzkennungen, gebildet als Hashwert der anonymisierten IP-Adresse, ohne die Adresse selbst): keine automatische Löschung; die Daten werden mit Beendigung des Lernmodus verworfen.',
                 'scanner'      => 'Scan-Ergebnisse (Dateipfade, Prüfsummen, Befunde zu eigenen Inhalten): keine Besucherdaten.',
                 'audit_log'    => $audit_days > 0
                     ? sprintf('Änderungsprotokoll (Benutzerkennung, Anmeldename, IP-Adresse als Hashwert, vorgenommene Änderung): automatische Löschung nach %d Tagen.', $audit_days)
@@ -927,11 +983,13 @@ class Extension_REST_Privacy extends BaseControllerComponent
             'live_traffic' => sprintf('Request view (IP address, requested URL, browser identification, referring page, user ID where applicable, country): deleted automatically after %d hours.', $traffic_hours),
             'rate_limits'  => 'Rate limiting (IP address as a hash, counter): discarded once the time window has passed; nothing is retained beyond it.',
             'ai_bots'      => sprintf('AI crawler statistics (crawler name, number of requests): deleted automatically after %d days; no IP address is stored.', $bot_days),
+            'bot_stats'    => sprintf('Crawler statistics (claimed name and vendor, number of requests and the result of the authenticity check): deleted automatically after %d days; no IP address is stored.', Model_BotHit::RETENTION_DAYS),
             'silentshield_pass_cookie' => 'Cookie f12sec_ss_pass (proof the visitor check was solved): holds only a signed expiry time and no identifier, is technically necessary for the check to work and expires after 30 minutes; it is set only in enforce mode and only after the check has been solved.',
+            'login_ticket_cookie' => 'Cookie f12sec_login_ticket (access to the moved login page): holds only a random value, which the server links to a keyed hash of the IP address and browser identification; technically necessary for signing in while the login page is moved; both halves expire after 5 minutes.',
             'challenge_pass' => 'Challenge pass (hash of the network part and browser identification, counters): kept for 15 to 30 minutes so the check can work; no cookie, the IP address is not stored.',
             'challenge_requests' => 'Challenge help requests (reference, visitor hash, optionally e-mail address and message): e-mail address and message are deleted with the decision, the request itself after 90 days; exceptions end on their expiry date.',
             'two_factor'   => 'Two-factor authentication (user ID, encrypted secret): kept for as long as the user has it switched on; removed when they disable it or the account is deleted.',
-            'waf_learning' => 'Firewall learning mode (samples from requests, which can contain input submitted by visitors): no automatic deletion; the samples are discarded when learning mode is ended.',
+            'waf_learning' => 'Firewall learning mode (samples from requests, which can contain input submitted by visitors; for each sample up to five shortened network tags, a hash of the anonymised IP address, without the address itself): no automatic deletion; the samples are discarded when learning mode is ended.',
             'scanner'      => 'Scan results (file paths, checksums, findings about the site\'s own content): no visitor data.',
             'audit_log'    => $audit_days > 0
                 ? sprintf('Audit trail (user ID, login name, IP address as a hash, the change that was made): deleted automatically after %d days.', $audit_days)
@@ -985,7 +1043,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, Serverstandort Deutschland): Der Anmeldebereich ist durch eine Verhaltensprüfung geschützt. Dabei wird ein Skript des Anbieters im Browser geladen und die IP-Adresse an den Anbieter übermittelt. Die Prüfung erfolgt ausschließlich auf den Formularen für Anmeldung, Registrierung und Passwort-Zurücksetzung.',
                 'silentshield_signals' => 'SilentShield, Meldung auffälliger Zugriffe und Abruf einer Reputationsliste (Forge12 Interactive GmbH, Serverstandort Deutschland): Unser Server meldet eine Anfrage, wenn die Firewall sie blockiert hat, die Anfragebegrenzung sie gebremst hat, ein Honeypot sie erfasst hat oder ihre Angabe, ein bekannter Crawler zu sein, die Überprüfung nicht bestanden hat. Diese Signale können falsch sein; auch ein rechtmäßiger Besucher kann dadurch gemeldet werden. Übermittelt werden ein Hashwert aus Netzabschnitt der IP-Adresse und Browserkennung, ein Grundcode und die auf die Stunde gerundete Zeit, bei Crawlern, die ihre Herkunft bestätigt haben, deren Name; keine IP-Adresse im Klartext und keine Browserkennung im Klartext. Der Schlüssel (Pepper) wird vom Anbieter je Konto vergeben und wechselt, die Hashwerte lassen sich daher nicht zwischen Konten vergleichen; der Anbieter kennt den Schlüssel und kann den Hashwert für jede Adresse und Browserkennung, die er prüfen will, selbst berechnen. Der Hashwert ist für den Anbieter daher pseudonym, nicht anonym, und kann ein personenbezogenes Datum sein. Zweck: Abwehr von Bots auf dieser Website; Rechtsgrundlage: unser berechtigtes Interesse an Sicherheit (Art. 6 Abs. 1 lit. f DSGVO). Ein getrennter Schalter übermittelt zwei grobe Merkmale von Anmeldungen, die der Dienst als menschlich beurteilt hat, ohne jede Kennung: die Browserfamilie (chrome, firefox, safari, edge, opera oder other) und die Hauptsprache des Browsers (zum Beispiel de); weder die Adresse noch die Browserkennung noch ein Hashwert werden mitgesendet. Die Übermittlung erfolgt vom Server, nicht aus dem Browser des Besuchers. Die zurückgelieferte Liste wird auf unserem Server abgeglichen; für den Abruf werden keine Besucherdaten übermittelt.',
                 'hibp'          => 'Have I Been Pwned (Passwortprüfung): übermittelt werden ausschließlich die ersten fünf Zeichen eines Hashwerts des Passworts; ein Rückschluss auf das Passwort oder die Person ist ausgeschlossen.',
-                'bot_ranges'    => 'Abruf der Adresslisten von Crawler-Betreibern (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, Cloudflare, UptimeRobot, Jetpack): einmal pro Woche vom Server, damit ein echter Crawler von einem Nachahmer unterschieden werden kann; übermittelt wird nur die Browserkennung des Plugins, keine Besucherdaten.',
+                'bot_ranges'    => 'Abruf der Adresslisten von Crawler-Betreibern (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, UptimeRobot, Jetpack): einmal pro Woche vom Server, damit ein echter Crawler von einem Nachahmer unterschieden werden kann; übermittelt wird nur die Browserkennung des Plugins, keine Besucherdaten.',
                 'vulnerability' => 'Abfrage einer Schwachstellendatenbank: übermittelt werden ausschließlich Namen und Versionsnummern der installierten Erweiterungen, keine Besucherdaten.',
                 'licence'       => 'Lizenz- und Aktualisierungsprüfung beim Hersteller: übermittelt werden die Adresse dieser Website und ggf. der Lizenzschlüssel, keine Besucherdaten.',
                 'geoip'         => 'GeoIP-Datenbank: die Datenbank wird auf unseren Server geladen, die Zuordnung erfolgt lokal; es werden keine Besucherdaten übermittelt.',
@@ -1001,7 +1059,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
             'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, servers in Germany): the login area is protected by a behaviour check. A script from the provider is loaded in the browser and the IP address is transmitted to them. The check runs on the login, registration and password reset forms only.',
             'silentshield_signals' => 'SilentShield, reporting of suspicious requests and retrieval of a reputation list (Forge12 Interactive GmbH, servers in Germany): our server reports a request when the firewall blocked it, the rate limiter throttled it, a honeypot caught it, or its claim to be a known crawler failed verification. These signals can be wrong, so a legitimate visitor can be reported as well. Sent are a keyed hash of the IP address prefix and the User-Agent, a reason code and the time rounded to the hour, and for crawlers that proved who they are, their name; no IP address in clear text and no User-Agent in clear text. The key (pepper) is issued per account by the provider and rotates, so the hashes cannot be compared between accounts; the provider knows the key and can recompute the hash for any address and User-Agent it wants to test, so the hash is pseudonymous to the provider, not anonymous, and can still be personal data. Purpose: bot defence for this website; legal basis: our legitimate interest in security (Art. 6(1)(f) GDPR). A separate switch sends two coarse features of logins the service judged to be human, without any identifier: the browser family (chrome, firefox, safari, edge, opera or other) and the main language of the browser (for example de); neither the address, the User-Agent nor a hash is sent with them. The transfer is made by the server, not from the visitor\'s browser. The list that comes back is matched on our server; no visitor data is sent for the retrieval.',
             'hibp'          => 'Have I Been Pwned (password check): only the first five characters of a hash of the password are sent; neither the password nor the person can be derived from it.',
-            'bot_ranges'    => 'Retrieval of the address lists published by crawler operators (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, Cloudflare, UptimeRobot, Jetpack): once a week from the server, so a real crawler can be told from an impostor; only the plugin\'s user agent is sent, no visitor data.',
+            'bot_ranges'    => 'Retrieval of the address lists published by crawler operators (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, UptimeRobot, Jetpack): once a week from the server, so a real crawler can be told from an impostor; only the plugin\'s user agent is sent, no visitor data.',
             'vulnerability' => 'Vulnerability database lookup: only the names and version numbers of installed extensions are sent, no visitor data.',
             'licence'       => 'Licence and update check with the vendor: the address of this website and, where applicable, the licence key; no visitor data.',
             'geoip'         => 'GeoIP database: the database is downloaded to our server and lookups happen locally; no visitor data is transmitted.',

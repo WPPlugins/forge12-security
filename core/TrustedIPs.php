@@ -112,18 +112,26 @@ class TrustedIPs
      * arrive. This is the same class of defect as the WAF locking out
      * administrators, and it hides better, because nobody is watching.
      *
-     * Two proofs, and the exemption needs only one. Neither can be claimed by
-     * somebody outside:
+     * Two conditions, and the exemption needs both:
      *
-     * - The connection comes from this machine. REMOTE_ADDR is the one thing
-     *   in a request that cannot be forged over TCP, so it is read directly
-     *   here rather than through the proxy-aware resolver — a header the
-     *   client writes must never be able to grant an exemption.
+     * - The request is for wp-cron.php itself: the path, without the query
+     *   string, ends in /wp-cron.php, and so does the script PHP runs. Until
+     *   3.11.5 it was enough for "/wp-cron.php" to appear anywhere in the
+     *   URI, query string included, so `/?id=<payload>&x=/wp-cron.php` was
+     *   the cron spawn as far as this method was concerned.
      * - The request carries the token WordPress generated moments before it
      *   spawned the call. wp-cron.php checks the same value against the same
      *   transient and refuses to run without it, so this asks exactly what
-     *   WordPress itself asks. This is the path that works behind a proxy or
-     *   a CDN, where the loopback comes back with the edge's address.
+     *   WordPress itself asks.
+     *
+     * The connection address is not a proof. It was until 3.11.5: a loopback
+     * or the server's own address granted the exemption without the token.
+     * Behind a reverse proxy on the same host (nginx in front of Apache,
+     * Varnish, a container) every request arrives from 127.0.0.1, so on those
+     * hosts every visitor had it, and with it WAF, block list and rate limit
+     * switched off. WordPress' own spawn always sends the token, so nothing
+     * legitimate depends on the address. A system cron that calls wp-cron.php
+     * without it is an ordinary request and is filtered like one.
      *
      * ALTERNATE_WP_CRON is deliberately not covered: there the schedule runs
      * on a visitor's redirected request to the front page, which is an
@@ -137,26 +145,18 @@ class TrustedIPs
         $script = isset($_SERVER['SCRIPT_NAME'])
             ? basename(sanitize_text_field(wp_unslash($_SERVER['SCRIPT_NAME'])))
             : '';
-        // Compared with str_contains against a literal path, so it stays as
-        // sent: sanitize_text_field() decodes percent escapes, which would let
-        // /wp-%63ron.php answer this question with yes.
-        $uri = RequestInput::uri();
 
-        if ('wp-cron.php' !== $script && false === strpos($uri, '/wp-cron.php')) {
+        if ('' !== $script && 'wp-cron.php' !== $script) {
             return false;
         }
 
-        $remote = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
-        $server = isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR'])) : '';
+        // The path as sent, without the query string. Not sanitize_text_field():
+        // it decodes percent escapes, which would let /wp-%63ron.php answer
+        // this question with yes.
+        $path = (string) wp_parse_url(RequestInput::uri(), PHP_URL_PATH);
 
-        if ('' !== $remote) {
-            if (in_array($remote, ['127.0.0.1', '::1'], true)) {
-                return true;
-            }
-
-            if ('' !== $server && $remote === $server) {
-                return true;
-            }
+        if ('/wp-cron.php' !== substr($path, -12)) {
+            return false;
         }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Not a form submission: this is WordPress' own cron token, and it is compared against the transient that produced it.

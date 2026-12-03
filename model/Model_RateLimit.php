@@ -171,6 +171,32 @@ class Model_RateLimit extends BaseModel
     }
 
     /**
+     * Delete at most $limit buckets that start before $cutoff.
+     *
+     * Meant for the request path: the range runs on idx_window_start and the
+     * LIMIT caps what a single request can be made to pay, however large the
+     * table has grown. Which rows go first does not matter, all of them are
+     * past every window.
+     *
+     * @param string $cutoff UTC datetime; buckets starting earlier are deleted.
+     * @param int    $limit  Most rows deleted in one call, at least 1.
+     * @return int The number of rows deleted.
+     * @since  3.11.5
+     */
+    public function sweep_expired(string $cutoff, int $limit): int
+    {
+        $table = $this->get_table_name();
+
+        return (int)$this->Database->query(
+            $this->Database->prepare(
+                "DELETE FROM $table WHERE window_start < %s LIMIT %d",
+                $cutoff,
+                max(1, $limit)
+            )
+        );
+    }
+
+    /**
      * Get the SQL schema for creating the rate limits table.
      *
      * @return string The CREATE TABLE SQL statement.

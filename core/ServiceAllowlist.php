@@ -51,8 +51,12 @@ class ServiceAllowlist
      */
     private const SERVICES = [
         // Infrastructure the site itself depends on.
+        // Cloudflare was offered here until 3.11.5 and is gone (F12S-33): its
+        // ranges carry every Worker anybody writes on a free account, so they
+        // prove nothing about who is asking. A stored "cloudflare" is simply
+        // not a known key any more and enabled() leaves it out. Visitors behind
+        // Cloudflare are a matter of TrustedProxies, not of this list.
         'wordpress_com' => ['wordpress-com'],
-        'cloudflare'    => ['cloudflare'],
         'uptime_robot'  => ['uptimerobot'],
         'google'        => ['google-crawlers', 'google-special', 'google-user'],
         'bing'          => ['bing'],
@@ -63,10 +67,9 @@ class ServiceAllowlist
         // REST API had no way to say so short of switching the whole
         // restriction off, which is what the site that asked for this did.
         //
-        // Worth knowing before ticking one: this list lifts rate limiting as
-        // well as the WAF, and a crawler is the one visitor a rate limit is
-        // usually for. The screen says so; the grouping there keeps the two
-        // kinds of entry from looking like the same decision.
+        // Since 3.11.5 ticking one of these lifts the rate limit only; the
+        // firewall looks at their requests like at anybody else's (see
+        // WAF_EXEMPT below).
         'anthropic'     => ['anthropic'],
         'openai'        => ['openai-gptbot', 'openai-searchbot', 'openai-chatgpt-user'],
         'perplexity'    => ['perplexity-bot', 'perplexity-user'],
@@ -74,11 +77,31 @@ class ServiceAllowlist
     ];
 
     /**
-     * Memoized verdict for the current request.
+     * The services whose requests may skip the WAF, the Vulnerability Shield
+     * and the REST/user API hardening when ticked.
      *
-     * @var bool|null
+     * Only infrastructure the site itself depends on. A published range proves
+     * where a request comes from, not what is in it: ChatGPT-User and
+     * Perplexity-User fetch whatever URL a user or a GPT Action names, a search
+     * crawler follows any link somebody planted. Until 3.11.4 any of these,
+     * once ticked, switched the firewall off for whatever came from that range
+     * (F12S-33). All other services, including ones added through
+     * the services filter, lift the rate limit only.
+     *
+     * Deliberately not filterable: an extension may add a service, it may not
+     * turn a service into a firewall exception.
+     *
+     * @var string[]
+     * @since 3.11.5
      */
-    private static ?bool $current = null;
+    private const WAF_EXEMPT = ['wordpress_com', 'uptime_robot'];
+
+    /**
+     * Memoized verdicts for the current request, per kind ('waf', 'rate_limit').
+     *
+     * @var array<string, bool>
+     */
+    private static array $current = [];
 
     /**
      * The services that can be offered, with the feeds behind them.
@@ -118,20 +141,63 @@ class ServiceAllowlist
     }
 
     /**
-     * Does this request come from a service the operator allowed?
+     * The ticked services that may skip the firewall: infrastructure only.
      *
-     * @return bool True when the visitor's address is in an allowed service's published ranges.
-     * @since  3.3.48
+     * Also what an add-on with its own firewall stage (Pro's loader) should
+     * let past, rather than enabled().
+     *
+     * @return array<string> Service keys.
+     * @since  3.11.5
+     */
+    public static function waf_exempt_enabled(): array
+    {
+        return array_values(array_intersect(self::enabled(), self::WAF_EXEMPT));
+    }
+
+    /**
+     * May this request skip the WAF, the Vulnerability Shield and the API hardening?
+     *
+     * True only for a ticked infrastructure service (WordPress.com, UptimeRobot),
+     * proven by its published ranges. Crawlers and assistants are inspected
+     * like everybody else, whether ticked or not; see WAF_EXEMPT.
+     *
+     * @return bool True when the visitor's address is in a ticked infrastructure service's published ranges.
+     * @since  3.3.48 Every ticked service; since 3.11.5 infrastructure only.
      */
     public static function is_current_request_allowed(): bool
     {
-        if (null !== self::$current) {
-            return self::$current;
+        return self::matches('waf', self::waf_exempt_enabled());
+    }
+
+    /**
+     * May this request skip the rate limit?
+     *
+     * True for any ticked service, crawlers and assistants included: a site that
+     * is shared a lot sees many requests from the same assistant at once.
+     *
+     * @return bool True when the visitor's address is in a ticked service's published ranges.
+     * @since  3.11.5
+     */
+    public static function is_current_request_rate_limit_exempt(): bool
+    {
+        return self::matches('rate_limit', self::enabled());
+    }
+
+    /**
+     * Is the visitor's address in the published ranges of one of these services?
+     *
+     * @param string        $kind    Memo slot for this request.
+     * @param array<string> $enabled Service keys to look at.
+     * @return bool
+     * @since  3.11.5
+     */
+    private static function matches(string $kind, array $enabled): bool
+    {
+        if (isset(self::$current[$kind])) {
+            return self::$current[$kind];
         }
 
-        self::$current = false;
-
-        $enabled = self::enabled();
+        self::$current[$kind] = false;
 
         if (empty($enabled)) {
             return false;
@@ -150,7 +216,7 @@ class ServiceAllowlist
             foreach ((array) ($services[$key] ?? []) as $feed_id) {
                 foreach ((array) ($feeds[$feed_id]['prefixes'] ?? []) as $cidr) {
                     if (BotVerification::ip_in_cidr($ip, (string) $cidr)) {
-                        self::$current = true;
+                        self::$current[$kind] = true;
 
                         return true;
                     }
@@ -189,6 +255,6 @@ class ServiceAllowlist
      */
     public static function flush(): void
     {
-        self::$current = null;
+        self::$current = [];
     }
 }

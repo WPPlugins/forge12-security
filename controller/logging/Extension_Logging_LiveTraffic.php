@@ -199,12 +199,97 @@ class Extension_Logging_LiveTraffic extends BaseControllerComponent
         $http_method = isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET';
 
         $this->request_data = [
-            'url'         => substr($request_uri, 0, 2048),
+            'url'         => substr(self::redact_url($request_uri), 0, 2048),
             'http_method' => substr($http_method, 0, 10),
             'user_agent'  => substr($user_agent, 0, 512),
-            'referer'     => substr($referer, 0, 2048),
+            'referer'     => substr(self::redact_url($referer), 0, 2048),
             'user_id'     => get_current_user_id(),
         ];
+    }
+
+    /**
+     * Query parameters whose value is a secret and never reaches the table.
+     *
+     * A password-reset link carries its key in the address and stays valid
+     * until used; unsubscribe tokens, confirmation keys and nonces work the
+     * same way. Names are compared in lower case, without a trailing [].
+     *
+     * @var string[]
+     */
+    private const SECRET_PARAMS = [
+        'key', 'rp_key', 'confirm_key', 'token', 'nonce', '_wpnonce',
+        'pass', 'pass1', 'pass2', 'pwd', 'password', 'secret',
+        'f12sec_unsubscribe', 'access_token', 'api_key', 'apikey', 'auth',
+    ];
+
+    /**
+     * Name endings that mark a parameter as secret as well (reset_token,
+     * user_password, my_nonce …).
+     *
+     * @var string[]
+     */
+    private const SECRET_SUFFIXES = ['_key', '_token', '_nonce', '_pass', '_password', '_secret', '_pwd'];
+
+    /**
+     * Blank the value of every secret query parameter in an address.
+     *
+     * The parameter name stays so the entry still says what the request was;
+     * only the value is replaced. Everything else, including the fragment, is
+     * kept as it came.
+     *
+     * @param string $url A request URI or a full URL.
+     * @return string The same address with secret values replaced by REDACTED.
+     */
+    public static function redact_url(string $url): string
+    {
+        $qpos = strpos($url, '?');
+        if ($qpos === false) {
+            return $url;
+        }
+
+        $fragment = '';
+        $hpos     = strpos($url, '#', $qpos);
+        if ($hpos !== false) {
+            $fragment = substr($url, $hpos);
+            $url      = substr($url, 0, $hpos);
+        }
+
+        $base  = substr($url, 0, $qpos + 1);
+        $query = substr($url, $qpos + 1);
+        $pairs = explode('&', $query);
+
+        foreach ($pairs as $i => $pair) {
+            $eq = strpos($pair, '=');
+            if ($eq === false) {
+                continue;
+            }
+            $name = strtolower(rawurldecode(substr($pair, 0, $eq)));
+            $name = (string) preg_replace('/\[.*$/', '', $name);
+            if (self::is_secret_param($name)) {
+                $pairs[$i] = substr($pair, 0, $eq) . '=REDACTED';
+            }
+        }
+
+        return $base . implode('&', $pairs) . $fragment;
+    }
+
+    /**
+     * Whether a (lower-cased) parameter name carries a secret.
+     *
+     * @param string $name Parameter name, lower case, without [].
+     * @return bool
+     */
+    private static function is_secret_param(string $name): bool
+    {
+        if (in_array($name, self::SECRET_PARAMS, true)) {
+            return true;
+        }
+        foreach (self::SECRET_SUFFIXES as $suffix) {
+            if (substr($name, -strlen($suffix)) === $suffix) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

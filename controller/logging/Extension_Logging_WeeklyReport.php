@@ -227,7 +227,7 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
                 $email,
                 $subject,
                 $this->build_html($data, $host, $email),
-                ['Content-Type: text/html; charset=UTF-8']
+                array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))
             );
         }
     }
@@ -256,7 +256,7 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
         $all_sent = [] !== $recipients;
 
         foreach ($recipients as $email) {
-            $all_sent = wp_mail($email, $subject, $this->build_html($data, $host, $email, true), ['Content-Type: text/html; charset=UTF-8']) && $all_sent;
+            $all_sent = wp_mail($email, $subject, $this->build_html($data, $host, $email, true), array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))) && $all_sent;
         }
 
         return $all_sent;

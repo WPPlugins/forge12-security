@@ -68,7 +68,8 @@ class AlertQueue
                 'severity'    => $severity,
                 'description' => $description,
                 'details'     => $details,
-                'time'        => current_time('mysql'),
+                // UTC, like every stored time; converted for display only.
+                'time'        => current_time('mysql', true),
             ];
         }
 

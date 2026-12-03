@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom';
 import Card from '../components/Card';
 import Toggle from '../components/Toggle';
 import Modal from '../components/Modal';
-import { getSection } from '../utils/extensions';
+import { getSection, isProPresent } from '../utils/extensions';
 import { showToast } from '../components/Toast';
 import { ProUpsell } from '../components/ProBadge';
 import useSettings from '../hooks/useSettings';
@@ -26,7 +26,7 @@ const ProLockedCard = ({ title, children }) => (
 );
 
 const Settings = () => {
-    const isLicensed = window.f12Security?.isLicensed ?? false;
+    const proPresent = isProPresent();
     const { settings, saveSettings, saving } = useSettings();
     const { get, post } = useApi();
     const [localSettings, setLocalSettings] = useState(settings);
@@ -152,7 +152,7 @@ const Settings = () => {
                     checked={!!localSettings.notification_on_block}
                     onChange={(v) => handleChange('notification_on_block', v)}
                     label={__('Notify on IP Block', 'forge12-security')}
-                    description={__('Send an email notification whenever an IP address is blocked by the firewall or rate limiter.', 'forge12-security')}
+                    description={__('Send an email notification when the firewall refuses a request or blocks an address, and when an address goes over a rate limit.', 'forge12-security')}
                     hint={__('Can generate many emails on sites with frequent attacks. Consider enabling only if you want to review each block individually.', 'forge12-security')}
                 />
 
@@ -171,6 +171,16 @@ const Settings = () => {
                     description={__('Sends an email summary when a scan detects modified or suspicious files/rows.', 'forge12-security')}
                     hint={__('Sends a single summary email at the end of each scan instead of per-file notifications. Useful for keeping track of changes without email overload.', 'forge12-security')}
                 />
+
+                {(() => {
+                    // Further alert switches from an add-on (Pro), rendered
+                    // with the free ones so every alert sits in one place.
+                    // Nothing renders without the add-on.
+                    const NotificationAlerts = getSection('settings', 'notification_alerts');
+                    return typeof NotificationAlerts === 'function'
+                        ? <NotificationAlerts settings={localSettings} onChange={handleChange} />
+                        : null;
+                })()}
 
                 <div className="f12-form-group" style={{ marginTop: 16 }}>
                     <label>{__('Test Email', 'forge12-security')}</label>
@@ -261,7 +271,7 @@ const Settings = () => {
             {/* One prompt for the three paid channels. Three cards in a row,
                 each with the same badge and the same button, read as a sales
                 page rather than a settings screen. */}
-            {!isLicensed && (
+            {!proPresent && (
                 <Card title={__('More ways to be told', 'forge12-security')}>
                     <ProUpsell>
                         {__('Alerts by email are included. Pro adds three more ways to hear about them: a Slack channel over a webhook, a Telegram chat through a bot, and a periodic digest with event counts, the addresses blocked most often and the scan results.', 'forge12-security')}
@@ -269,7 +279,7 @@ const Settings = () => {
                 </Card>
             )}
 
-            {isLicensed && (
+            {proPresent && (
             <Card title={__('Slack Notifications', 'forge12-security')}>
                 <Toggle
                     checked={!!localSettings.notification_slack_enabled}
@@ -298,7 +308,7 @@ const Settings = () => {
             </Card>
             )}
 
-            {isLicensed && (
+            {proPresent && (
             <Card title={__('Telegram Notifications', 'forge12-security')}>
                 <Toggle
                     checked={!!localSettings.notification_telegram_enabled}
@@ -337,7 +347,7 @@ const Settings = () => {
             </Card>
             )}
 
-            {isLicensed && (
+            {proPresent && (
             <Card title={__('Digest Email', 'forge12-security')}>
                 <Toggle
                     checked={!!localSettings.notification_digest_enabled}
@@ -522,12 +532,6 @@ const Settings = () => {
                     <input type="number" value={localSettings.scanner_abandon_threshold_days || 730} onChange={(e) => handleChange('scanner_abandon_threshold_days', parseInt(e.target.value))} />
                     <small>{__('Plugins not updated for longer than this are considered abandoned. Default: 730 (2 years).', 'forge12-security')}</small>
                 </div>
-                <Toggle
-                    checked={!!localSettings.scanner_content_scan}
-                    onChange={(v) => handleChange('scanner_content_scan', v)}
-                    label={__('Content Scanning', 'forge12-security')}
-                    description={__('Scan posts, comments, and options for suspicious content like injected scripts, phishing URLs, and malicious iframes.', 'forge12-security')}
-                />
                 <div className="f12-form-group">
                     <label>{__('Scan Sensitivity', 'forge12-security')}</label>
                     <select
@@ -549,7 +553,7 @@ const Settings = () => {
                 {/* The threshold drives Pro's score-based analyzer. The free
                     heuristic is a pass/fail entropy check, so on a free site
                     this control would do nothing at all. */}
-                {isLicensed && (
+                {proPresent && (
                     <div className="f12-form-group" style={{ marginLeft: 24 }}>
                         <label>{__('Heuristic Threshold Score', 'forge12-security')}</label>
                         <input type="number" value={localSettings.scanner_heuristic_threshold || 50} onChange={(e) => handleChange('scanner_heuristic_threshold', parseInt(e.target.value))} />
@@ -570,33 +574,6 @@ const Settings = () => {
                         <Link to={ROUTES.EXCLUSIONS}>{__('The Excluded Paths page does the same thing with the places your scans keep reporting in front of you.', 'forge12-security')}</Link>
                     </small>
                 </div>
-                {isLicensed && (
-                <Toggle
-                    checked={!!localSettings.safe_browsing_enabled}
-                    onChange={(v) => handleChange('safe_browsing_enabled', v)}
-                    label={__('Google Safe Browsing', 'forge12-security')}
-                    description={__('Check your site against Google Safe Browsing to detect if it has been flagged for malware or phishing.', 'forge12-security')}
-                />
-                )}
-                {isLicensed && (
-                <div className="f12-form-group" style={{ marginLeft: 24 }}>
-                    <label>{__('Safe Browsing API Key', 'forge12-security')}</label>
-                    <input
-                        type="password"
-                        value={localSettings.safe_browsing_api_key || ''}
-                        onChange={(e) => handleChange('safe_browsing_api_key', e.target.value)}
-                        placeholder={__('Enter your Google API key', 'forge12-security')}
-                    />
-                    <small>
-                        {__('Get a free API key from the', 'forge12-security')}{' '}
-                        <a href="https://console.cloud.google.com/apis/credentials" target="_blank" rel="noopener noreferrer">
-                            {__('Google Cloud Console', 'forge12-security')}
-                        </a>
-                        {'. '}
-                        {__('Enable the Safe Browsing API in your project.', 'forge12-security')}
-                    </small>
-                </div>
-                )}
             </Card>
 
             <Card title={__('File Guard', 'forge12-security')}>
@@ -628,7 +605,7 @@ const Settings = () => {
                 </p>
             </Card>
 
-            {!isLicensed ? (
+            {!proPresent ? (
                 <ProLockedCard title={__('Automatic Response', 'forge12-security')}>
                     {__('Restore an infected file to the original its author published, and move files that belong to nothing installed out of reach — without waiting for someone to read the alert.', 'forge12-security')}
                 </ProLockedCard>
@@ -673,15 +650,31 @@ const Settings = () => {
                     checked={!!localSettings.live_traffic_enabled}
                     onChange={(v) => handleChange('live_traffic_enabled', v)}
                     label={__('Enable Live Traffic', 'forge12-security')}
-                    description={__('Log all HTTP requests in real-time for monitoring and analysis.', 'forge12-security')}
-                    hint={__('Creates database entries for each request. Enable only when actively monitoring traffic. Data is automatically cleaned up based on the retention setting.', 'forge12-security')}
+                    description={__('Record security-relevant requests in real time: responses with an error status (4xx/5xx) and sign-in requests.', 'forge12-security')}
+                    hint={__('Creates a database entry for each recorded request. Data is automatically cleaned up based on the retention setting.', 'forge12-security')}
                 />
-                {isLicensed ? (
+                {/* The retention is read and enforced by this plugin, so the
+                    field is here for everyone. Recording every request and the
+                    city lookup are decided by Pro through its filters. */}
+                <div className="f12-form-group">
+                    <label htmlFor="f12-live-traffic-retention">{__('Retention Period (hours)', 'forge12-security')}</label>
+                    <input
+                        id="f12-live-traffic-retention"
+                        type="number"
+                        value={localSettings.live_traffic_retention || 24}
+                        onChange={(e) => handleChange('live_traffic_retention', parseInt(e.target.value))}
+                        min="1"
+                        max="168"
+                    />
+                    <small>{__('How long traffic data is kept before automatic cleanup. Default: 24 hours.', 'forge12-security')}</small>
+                </div>
+                {proPresent ? (
                     <>
                         <div className="f12-form-group">
-                            <label>{__('Traffic Mode', 'forge12-security')}</label>
+                            <label htmlFor="f12-live-traffic-mode">{__('Traffic Mode', 'forge12-security')}</label>
                             <select
-                                value={localSettings.live_traffic_mode || 'all'}
+                                id="f12-live-traffic-mode"
+                                value={localSettings.live_traffic_mode || 'security'}
                                 onChange={(e) => handleChange('live_traffic_mode', e.target.value)}
                             >
                                 <option value="all">{__('All Requests', 'forge12-security')}</option>
@@ -689,17 +682,14 @@ const Settings = () => {
                             </select>
                             <small>{__('Security mode only logs 4xx/5xx responses and login-related requests.', 'forge12-security')}</small>
                         </div>
-                        <div className="f12-form-group">
-                            <label>{__('Retention Period (hours)', 'forge12-security')}</label>
-                            <input
-                                type="number"
-                                value={localSettings.live_traffic_retention || 24}
-                                onChange={(e) => handleChange('live_traffic_retention', parseInt(e.target.value))}
-                                min="1"
-                                max="168"
-                            />
-                            <small>{__('How long traffic data is kept before automatic cleanup. Default: 24 hours.', 'forge12-security')}</small>
-                        </div>
+                        {/* Pro records every request only with an active
+                            licence; without one the server keeps recording
+                            security events, whatever is selected here. */}
+                        {localSettings.live_traffic_mode === 'all' && !window.f12Security?.isLicensed && (
+                            <div className="f12-notice f12-notice--warning" role="status" style={{ marginBottom: 16 }}>
+                                {__('Without an active Forge12 Security Pro license, only security events are recorded (errors, blocks and login attempts), even with All Requests selected.', 'forge12-security')}
+                            </div>
+                        )}
                         <Toggle
                             checked={!!localSettings.live_traffic_city_lookup}
                             onChange={(v) => handleChange('live_traffic_city_lookup', v)}
@@ -708,13 +698,7 @@ const Settings = () => {
                             hint={__('Downloads an additional ~70MB database. City data is resolved during request logging and stored with each entry.', 'forge12-security')}
                         />
                     </>
-                ) : (
-                    <div style={{ marginTop: 12 }}>
-                        <ProUpsell>
-                            {__('Recording security-relevant requests only, kept for 24 hours. Pro records every request, allows longer retention and adds city-level lookup.', 'forge12-security')}
-                        </ProUpsell>
-                    </div>
-                )}
+                ) : null}
             </Card>
 
             {(() => {
@@ -750,7 +734,7 @@ const Settings = () => {
                 )}
             </Card>
 
-            {!isLicensed ? (
+            {!proPresent ? (
                 <ProLockedCard title={__('GeoIP Database', 'forge12-security')}>
                     {__('Country-based blocking and country flags in Live Traffic, using the MaxMind GeoLite2 database.', 'forge12-security')}
                 </ProLockedCard>
@@ -783,8 +767,14 @@ const Settings = () => {
                                 const key = document.getElementById('f12-maxmind-key').value.trim();
                                 if (!key) { showToast(__('Please enter a license key.', 'forge12-security'), 'error'); return; }
                                 try {
-                                    await post('/geoip/download', { license_key: key });
-                                    showToast(__('GeoIP database downloaded successfully!', 'forge12-security'));
+                                    const res = await post('/geoip/download', { license_key: key });
+                                    // Newer Pro versions report whether the reader library is
+                                    // present; a file without it cannot answer any lookup.
+                                    if (res && res.library_available === false) {
+                                        showToast(__('GeoIP database downloaded, but the reader library is missing. Reinstall or update Pro.', 'forge12-security'), 'error');
+                                    } else {
+                                        showToast(__('GeoIP database downloaded successfully!', 'forge12-security'));
+                                    }
                                     checkGeoIP();
                                 } catch (err) {
                                     showToast(err?.message || __('Download failed.', 'forge12-security'), 'error');
@@ -800,6 +790,12 @@ const Settings = () => {
                     {geoipStatus && (
                         <div style={{ marginTop: 8 }}>
                             <p>{__('Installed:', 'forge12-security')} <strong>{geoipStatus.installed ? __('Yes', 'forge12-security') : __('No', 'forge12-security')}</strong></p>
+                            {!geoipStatus.installed && geoipStatus.file_present === false && (
+                                <p>{__('Database file is missing.', 'forge12-security')}</p>
+                            )}
+                            {!geoipStatus.installed && geoipStatus.library_available === false && (
+                                <p>{__('Reader library is missing. Reinstall or update Pro.', 'forge12-security')}</p>
+                            )}
                             {geoipStatus.last_update && <p>{__('Last Update:', 'forge12-security')} {geoipStatus.last_update}</p>}
                         </div>
                     )}

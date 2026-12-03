@@ -44,8 +44,8 @@ const typeMeta = (type) => TYPE_META[type] || TYPE_META.unknown;
 /**
  * Three-way decision control.
  *
- * Rendered in both tiers so the free preview shows exactly what the paid tier
- * offers; without a license it is inert and carries the upgrade hint.
+ * Part of the free plugin. It is only disabled while a decision is being
+ * saved, so the tooltip stays the decision's own name.
  */
 const DecisionPicker = ({ value, onChange, disabled }) => (
     <div className="f12-btn-group" role="group">
@@ -57,7 +57,7 @@ const DecisionPicker = ({ value, onChange, disabled }) => (
                 onClick={() => !disabled && onChange(key)}
                 disabled={disabled}
                 aria-pressed={value === key}
-                title={disabled ? __('Requires Forge12 Security Pro', 'forge12-security') : label}
+                title={label}
             >
                 {Icon && <Icon size={14} />} {label}
             </button>

@@ -157,15 +157,14 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
         do_action('forge12_security/attack_alert', $data, $settings);
 
         $subject = sprintf(
-            /* translators: 1: the site's host name, 2: number of refused requests, 3: minutes */
-            __('[Forge12 Security] Increased attack rate on %1$s: %2$d requests turned away in %3$d minutes', 'forge12-security'),
+            /* translators: 1: the site's host name, 2: number of refused requests */
+            _n('[Forge12 Security] Increased attack rate on %1$s: %2$d request turned away in ten minutes', '[Forge12 Security] Increased attack rate on %1$s: %2$d requests turned away in ten minutes', (int) $count, 'forge12-security'),
             $host,
-            $count,
-            self::WINDOW_MINUTES
+            $count
         );
 
         foreach ($recipients as $email) {
-            wp_mail($email, $subject, $this->html($data, $email), ['Content-Type: text/html; charset=UTF-8']);
+            wp_mail($email, $subject, $this->html($data, $email), array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email)));
         }
 
         delete_option(self::CLAIM);
@@ -253,7 +252,7 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
         $all_sent = [] !== $recipients;
 
         foreach ($recipients as $email) {
-            $all_sent = wp_mail($email, $subject, $this->html($data, $email, $real ? 'real' : 'example'), ['Content-Type: text/html; charset=UTF-8']) && $all_sent;
+            $all_sent = wp_mail($email, $subject, $this->html($data, $email, $real ? 'real' : 'example'), array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))) && $all_sent;
         }
 
         return $all_sent;
@@ -317,16 +316,15 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
 
         $body .= MailLayout::paragraph(
             sprintf(
-                /* translators: 1: number of refused requests, 2: minutes */
-                __('In the last %2$d minutes this site turned away %1$d requests. That is more than usual, so you are told now and not in the weekly report.', 'forge12-security'),
-                (int) $data['count'],
-                self::WINDOW_MINUTES
+                /* translators: %d: number of refused requests */
+                _n('In the last ten minutes this site turned away %d request. That is more than usual, so you are told now and not in the weekly report.', 'In the last ten minutes this site turned away %d requests. That is more than usual, so you are told now and not in the weekly report.', (int) $data['count'], 'forge12-security'),
+                (int) $data['count']
             )
         );
 
         $body .= MailLayout::tiles([
             /* translators: %d: minutes */
-            sprintf(__('Turned away in %d minutes', 'forge12-security'), self::WINDOW_MINUTES) => (int) $data['count'],
+            sprintf(_n('Turned away in %d minute', 'Turned away in %d minutes', self::WINDOW_MINUTES, 'forge12-security'), self::WINDOW_MINUTES) => (int) $data['count'],
             __('Usual per ten minutes', 'forge12-security')                                   => (int) $data['usual'],
         ]);
 
@@ -399,7 +397,12 @@ class Extension_Logging_AttackAlert extends BaseControllerComponent
         $body .= MailLayout::paragraph(
             sprintf(
                 /* translators: %d: minutes */
-                __('The firewall turned these requests away; nothing has to be done for that. The next alert comes after a pause of at least %d minutes, however long this goes on. Look at the sign-in page and at what is being asked for if you want to know what the attackers are after.', 'forge12-security'),
+                _n(
+                    'The firewall turned these requests away; nothing has to be done for that. The next alert comes after a pause of at least %d minute, however long this goes on. Look at the sign-in page and at what is being asked for if you want to know what the attackers are after.',
+                    'The firewall turned these requests away; nothing has to be done for that. The next alert comes after a pause of at least %d minutes, however long this goes on. Look at the sign-in page and at what is being asked for if you want to know what the attackers are after.',
+                    max(5, (int) (Forge12_Security::getInstance()->get_settings()['attack_alert_pause_minutes'] ?? 60)),
+                    'forge12-security'
+                ),
                 max(5, (int) (Forge12_Security::getInstance()->get_settings()['attack_alert_pause_minutes'] ?? 60))
             ),
             true

@@ -133,6 +133,28 @@ class Model_IPBlock extends BaseModel
     }
 
     /**
+     * Every row the block check has to enforce right now.
+     *
+     * Not expired and not of a type in AUTOMATIC_TYPES, without a limit. The
+     * check used to read the newest 10,000 rows of any kind, so a site with
+     * more rows than that stopped enforcing its oldest blocks without a word.
+     *
+     * @return array<int, array{ip_hash: string, expires_at: ?string, reason: string, created_at: string}>
+     * @since  3.11.5
+     */
+    public function get_enforced(): array
+    {
+        $table = $this->get_table_name();
+        $marks = implode(', ', array_fill(0, count(self::AUTOMATIC_TYPES), '%s'));
+        $args  = array_merge(self::AUTOMATIC_TYPES, [current_time('mysql', true)]);
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- the table name is built from the prefix and the placeholders are generated above.
+        $sql = $this->Database->prepare("SELECT ip_hash, expires_at, reason, created_at FROM {$table} WHERE block_type NOT IN ({$marks}) AND (expires_at IS NULL OR expires_at > %s) ORDER BY id ASC", ...$args);
+
+        return (array) $this->Database->get_results($sql, ARRAY_A);
+    }
+
+    /**
      * Remove the rows of the types in AUTOMATIC_TYPES, expired or not.
      *
      * @return int The number of rows deleted.

@@ -126,7 +126,7 @@ class Extension_REST_ScanExclusions extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -202,7 +202,7 @@ class Extension_REST_ScanExclusions extends BaseControllerComponent
                 'f12_too_many',
                 sprintf(
                     /* translators: %d: maximum number of entries */
-                    __('The list holds at most %d paths. Remove one before adding another — and a list that long is usually several entries that could be one directory.', 'forge12-security'),
+                    _n('The list holds at most %d path. Remove it before adding another.', 'The list holds at most %d paths. Remove one before adding another — and a list that long is usually several entries that could be one directory.', ScanExclusions::MAX_ENTRIES, 'forge12-security'),
                     ScanExclusions::MAX_ENTRIES
                 ),
                 ['status' => 400]

@@ -16,6 +16,7 @@ use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Core\TrustedProxies;
 use Forge12\Security\Forge12_Security;
+use Forge12\Security\Model\Model_BotHit;
 use Forge12\Security\Model\Model_FirewallRule;
 use Forge12\Security\Model\Model_IPBlock;
 use Forge12\Security\Model\Model_SecurityLog;
@@ -32,6 +33,56 @@ use Forge12\Security\Model\Model_WAFLearningEntry;
  */
 class Extension_REST_Firewall extends BaseControllerComponent
 {
+    /**
+     * What a rule may do when it matches: count towards a block, or only be logged.
+     *
+     * @since 3.11.5
+     */
+    private const RULE_ACTIONS = ['block', 'log'];
+
+    /**
+     * Refuse a pattern that is not a valid regular expression or runs away.
+     *
+     * One check for create and update. The probe runs under the same
+     * backtracking limit the firewall itself uses when it matches, so a
+     * pattern that would give up on a request gives up here first; a match
+     * that fails for that reason, or takes longer than a tenth of a second on
+     * a thousand characters, is refused.
+     *
+     * @param mixed $pattern The pattern as sent.
+     * @return \WP_REST_Response|null A 400 answer, or null when the pattern is fine.
+     * @since  3.11.5
+     */
+    private static function check_pattern(mixed $pattern): ?\WP_REST_Response
+    {
+        if (!is_string($pattern) || '' === $pattern || @preg_match($pattern, '') === false) {
+            return new \WP_REST_Response(['message' => __('Invalid regex pattern.', 'forge12-security')], 400);
+        }
+
+        $old_limit = function_exists('ini_get') ? ini_get('pcre.backtrack_limit') : false;
+        $bounded   = false !== $old_limit && function_exists('ini_set');
+
+        if ($bounded) {
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- the same bound the firewall applies to one match; restored below.
+            ini_set('pcre.backtrack_limit', '10000');
+        }
+
+        $start   = microtime(true);
+        $outcome = @preg_match($pattern, str_repeat('a', 1000));
+        $elapsed = microtime(true) - $start;
+
+        if ($bounded) {
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged -- restores the limit lowered above.
+            ini_set('pcre.backtrack_limit', (string) $old_limit);
+        }
+
+        if (false === $outcome || $elapsed > 0.1) {
+            return new \WP_REST_Response(['message' => __('Pattern is too complex (potential ReDoS).', 'forge12-security')], 400);
+        }
+
+        return null;
+    }
+
     /**
      * Initialize the extension and hook into the REST API.
      *
@@ -263,6 +314,18 @@ class Extension_REST_Firewall extends BaseControllerComponent
             ],
         ]);
 
+        // Read only: counters per claimed bot, no address.
+        register_rest_route($ns, '/firewall/bot-stats', [
+            [
+                'methods'             => 'GET',
+                'callback'            => [$this, 'get_bot_stats'],
+                'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'days' => ['type' => 'integer', 'default' => 7, 'minimum' => 1, 'maximum' => Model_BotHit::RETENTION_DAYS, 'sanitize_callback' => 'absint'],
+                ],
+            ],
+        ]);
+
         register_rest_route($ns, '/firewall/bot-verification/test', [
             [
                 'methods'             => 'POST',
@@ -407,7 +470,7 @@ class Extension_REST_Firewall extends BaseControllerComponent
                 'args'                => [
                     'url_pattern' => ['type' => 'string', 'required' => true],
                     'param'       => ['type' => 'string', 'required' => true, 'sanitize_callback' => 'sanitize_text_field'],
-                    'rule_ids'    => ['type' => 'array', 'required' => true],
+                    'rule_ids'    => ['type' => 'array', 'required' => true, 'items' => ['type' => 'integer', 'minimum' => 1]],
                 ],
             ],
         ]);
@@ -418,7 +481,15 @@ class Extension_REST_Firewall extends BaseControllerComponent
                 'callback'            => [$this, 'delete_whitelist_entry'],
                 'permission_callback' => [$this, 'check_permission'],
                 'args'                => [
-                    'id' => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                    'id'          => ['type' => 'integer', 'required' => true, 'sanitize_callback' => 'absint'],
+                    // The entry the caller means, by the fingerprint from the
+                    // list or by its content. The handler checks both itself,
+                    // since the remote-control route forwards here without
+                    // these args.
+                    'fingerprint' => ['type' => 'string', 'required' => false, 'pattern' => '^[0-9a-fA-F]{64}$'],
+                    'url_pattern' => ['type' => 'string', 'required' => false],
+                    'param'       => ['type' => 'string', 'required' => false],
+                    'rule_ids'    => ['type' => 'array', 'required' => false, 'items' => ['type' => 'integer', 'minimum' => 1]],
                 ],
             ],
         ]);
@@ -463,7 +534,7 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
     public function check_permission(): bool
     {
-        return current_user_can('manage_options') && (!is_multisite() || is_super_admin());
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     // -------------------------------------------------------------------------
@@ -526,26 +597,30 @@ class Extension_REST_Firewall extends BaseControllerComponent
             return new \WP_REST_Response(['message' => __('That is not a valid IP address.', 'forge12-security')], 400);
         }
 
-        // Refuse to lock the operator out of their own site with their own
-        // button. The firewall exempts the current visitor nowhere else.
+        // An IPv6 address is blocked as its /64, like every other block since
+        // 3.11.5: the request path looks the sender up by it, and a block on
+        // the full address was beaten by taking the next one.
+        $key        = Extension_GDPR_IPAnonymizer::network_key($ip);
         $gdpr       = $app->get_controller(ControllerGDPR::class);
         $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
-        $own        = $anonymizer ? (string) $anonymizer->get_client_ip() : '';
+        $ip_data    = $anonymizer ? $anonymizer->process_ip($key) : [];
+        $ip_hash    = $ip_data['hash'] ?? hash_hmac('sha256', $key, wp_salt('auth'));
 
-        if ('' !== $own && $own === $ip) {
+        // Refuse to lock the operator out of their own site with their own
+        // button. The firewall exempts the current visitor nowhere else. Asked
+        // by hash, so another address of the operator's own /64 counts too.
+        if (Extension_Firewall_IPBlock::is_own_address_hash($ip_hash)) {
             return new \WP_REST_Response(
                 ['message' => __('That is the address you are connecting from. Blocking it would lock you out.', 'forge12-security')],
                 400
             );
         }
 
-        $ip_data = $anonymizer ? $anonymizer->process_ip($ip) : [];
-
         // Same announcement as block_ip(): the address in the clear, once, for a keyed copy the caller must not store.
         do_action('forge12_security/ip_block/added', $ip, 'manual', 0);
 
         $model = new Model_IPBlock($app, [
-            'ip_hash'      => $ip_data['hash'] ?? hash_hmac('sha256', $ip, wp_salt('auth')),
+            'ip_hash'      => $ip_hash,
             'ip_encrypted' => $ip_data['encrypted'] ?? '',
             'block_type'   => 'manual',
             'reason'       => sanitize_text_field((string) $request->get_param('reason')),
@@ -625,7 +700,7 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         return new \WP_REST_Response([
             /* translators: %d: number of blocks that were lifted */
-            'message'  => sprintf(__('%d block(s) removed.', 'forge12-security'), count($ids)),
+            'message'  => sprintf(_n('%d block removed.', '%d blocks removed.', count($ids), 'forge12-security'), count($ids)),
             'affected' => count($ids),
         ], 200);
     }
@@ -756,6 +831,9 @@ class Extension_REST_Firewall extends BaseControllerComponent
                 'last_seen'  => (int) ($entry['last_seen'] ?? 0),
                 'count'      => (int) ($entry['count'] ?? 0),
                 'origins'    => array_values((array) ($entry['origins'] ?? [])),
+                // A host first seen after the learning phase counts as known
+                // only once someone confirms it (F12S-49); the screen says so.
+                'unconfirmed' => !empty($entry['unconfirmed']),
             ];
         }
 
@@ -932,6 +1010,77 @@ class Extension_REST_Firewall extends BaseControllerComponent
                 __('The shield over %s was taken down.', 'forge12-security'),
                 $plugin
             ),
+        ], 200);
+    }
+
+    /**
+     * Requests per claimed bot over the last days, with the verdicts of the bot check.
+     *
+     * Counted by the bot check itself (Model_BotHit), so nothing is counted
+     * while it is switched off; `counting` tells the screen. The status sums
+     * up the verdicts and never turns "could not check" into "forged", nor
+     * into "verified":
+     * - verified: every request was proven, none disproven, none unchecked;
+     * - partly_unverifiable: some proven, none disproven, some not checkable;
+     * - forged: some disproven, none proven;
+     * - mixed: proven and disproven requests under one name;
+     * - unknown: nothing proven or disproven.
+     *
+     * Counters buffered in a persistent object cache are written first, so
+     * the answer is current. Without such a cache the counts are a weighted
+     * sample (`estimated`, `sample_rate`).
+     *
+     * @param \WP_REST_Request $request The request, with `days`.
+     * @return \WP_REST_Response Counters per bot; no address, no URL, no browser string.
+     * @since  3.11.5
+     */
+    public function get_bot_stats(\WP_REST_Request $request): \WP_REST_Response
+    {
+        $app  = Forge12_Security::getInstance();
+        $days = max(1, min(Model_BotHit::RETENTION_DAYS, (int) $request->get_param('days')));
+
+        $model = new Model_BotHit($app);
+        $model->flush_buffer();
+
+        $bots = array_map(static function (array $row): array {
+            $verified     = (int) $row['verified'];
+            $forged       = (int) $row['forged'];
+            $unverifiable = (int) $row['unverifiable'];
+
+            if ($verified > 0 && $forged > 0) {
+                $status = 'mixed';
+            } elseif ($forged > 0) {
+                $status = 'forged';
+            } elseif ($verified > 0 && $unverifiable > 0) {
+                $status = 'partly_unverifiable';
+            } elseif ($verified > 0) {
+                $status = 'verified';
+            } else {
+                $status = 'unknown';
+            }
+
+            return [
+                'name'         => (string) $row['bot_name'],
+                'vendor'       => (string) $row['vendor'],
+                'requests'     => (int) $row['requests'],
+                'verified'     => $verified,
+                'forged'       => $forged,
+                'unverifiable' => $unverifiable,
+                'challenged'   => (int) $row['challenged'],
+                // Stored in UTC; the screen shows it in local time.
+                'last_seen'    => (string) $row['last_seen'],
+                'status'       => $status,
+                'estimated'    => !empty($row['estimated']),
+            ];
+        }, $model->get_summary($days, Model_BotHit::MAX_ROWS));
+
+        return new \WP_REST_Response([
+            'counting'       => !empty($app->get_settings()['firewall_bot_detection']),
+            'days'           => $days,
+            'retention_days' => Model_BotHit::RETENTION_DAYS,
+            'estimated'      => in_array(true, array_column($bots, 'estimated'), true),
+            'sample_rate'    => Model_BotHit::SAMPLE_RATE,
+            'bots'           => $bots,
         ], 200);
     }
 
@@ -1198,16 +1347,13 @@ class Extension_REST_Firewall extends BaseControllerComponent
             return new \WP_REST_Response(['message' => __('Pattern is required.', 'forge12-security')], 400);
         }
 
-        // Validate regex pattern
-        if (@preg_match($pattern, '') === false) {
-            return new \WP_REST_Response(['message' => __('Invalid regex pattern.', 'forge12-security')], 400);
+        $refused = self::check_pattern($pattern);
+        if (null !== $refused) {
+            return $refused;
         }
 
-        // Test pattern execution time to prevent ReDoS
-        $start = microtime(true);
-        @preg_match($pattern, str_repeat('a', 1000));
-        if (microtime(true) - $start > 0.1) {
-            return new \WP_REST_Response(['message' => 'Pattern is too complex (potential ReDoS).'], 400);
+        if (!in_array($action, self::RULE_ACTIONS, true)) {
+            return new \WP_REST_Response(['message' => __('Invalid action. Allowed: block, log.', 'forge12-security')], 400);
         }
 
         $allowed_targets = ['request_uri', 'query_string', 'request_body', 'json_body', 'user_agent', 'cookies', 'headers', 'files', 'all'];
@@ -1226,6 +1372,14 @@ class Extension_REST_Firewall extends BaseControllerComponent
         $rule_group = sanitize_text_field($params['rule_group'] ?? 'custom');
         if ('' === $rule_group) {
             $rule_group = 'custom';
+        }
+
+        // Only "custom" is a group a person creates rules in. A rule created
+        // as "default" can no longer be deleted (the route refuses default
+        // rules) and is wiped by the next reset; "feed" belongs to the
+        // signature feed, which replaces its rules wholesale.
+        if ('custom' !== $rule_group) {
+            return new \WP_REST_Response(['message' => __('Invalid rule group. New rules are always created in the group "custom".', 'forge12-security')], 400);
         }
 
         $app = Forge12_Security::getInstance();
@@ -1276,12 +1430,19 @@ class Extension_REST_Firewall extends BaseControllerComponent
             return new \WP_REST_Response(['message' => __('Rule not found.', 'forge12-security')], 404);
         }
 
-        // Validate pattern if provided
+        // Validate pattern if provided. The same checks as on create: until
+        // 3.11.5 an edit skipped the runaway-pattern probe, and a pattern that
+        // was not a string ended in a TypeError.
         if (isset($params['pattern'])) {
-            if (@preg_match($params['pattern'], '') === false) {
-                return new \WP_REST_Response(['message' => __('Invalid regex pattern.', 'forge12-security')], 400);
+            $refused = self::check_pattern($params['pattern']);
+            if (null !== $refused) {
+                return $refused;
             }
             $rule->set_property_value('pattern', $params['pattern']);
+        }
+
+        if (isset($params['action']) && !in_array($params['action'], self::RULE_ACTIONS, true)) {
+            return new \WP_REST_Response(['message' => __('Invalid action. Allowed: block, log.', 'forge12-security')], 400);
         }
 
         // Validate target if provided
@@ -1408,7 +1569,7 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         return new \WP_REST_Response([
             /* translators: %d: number of rules reloaded */
-            'message' => sprintf(__('%d default rules reloaded.', 'forge12-security'), $inserted),
+            'message' => sprintf(_n('%d default rule reloaded.', '%d default rules reloaded.', (int) $inserted, 'forge12-security'), $inserted),
             'count'   => $inserted,
         ], 200);
     }
@@ -1490,13 +1651,13 @@ class Extension_REST_Firewall extends BaseControllerComponent
             'learning_mode_started',
             sprintf(
                 /* translators: %d: number of days learning mode will run for */
-                __('WAF learning mode started for %d day(s). Requests are recorded, not blocked.', 'forge12-security'),
+                _n('WAF learning mode started for %d day. Requests are recorded, not blocked.', 'WAF learning mode started for %d days. Requests are recorded, not blocked.', (int) $duration, 'forge12-security'),
                 $duration
             ),
             'warning',
             [
                 'duration_days' => $duration,
-                LogText::KEY     => LogText::of('WAF learning mode started for %d day(s). Requests are recorded, not blocked.', [$duration]),
+                LogText::KEY     => LogText::plural('WAF learning mode started for %d day. Requests are recorded, not blocked.', 'WAF learning mode started for %d days. Requests are recorded, not blocked.', (int) $duration, [$duration]),
             ]
         );
 
@@ -1544,7 +1705,7 @@ class Extension_REST_Firewall extends BaseControllerComponent
 
         return new \WP_REST_Response([
             /* translators: %d: number of learning entries removed */
-            'message' => sprintf(__('%d learning entries cleared.', 'forge12-security'), $deleted),
+            'message' => sprintf(_n('%d learning entry cleared.', '%d learning entries cleared.', (int) $deleted, 'forge12-security'), $deleted),
             'deleted' => $deleted,
         ], 200);
     }
@@ -1568,20 +1729,37 @@ class Extension_REST_Firewall extends BaseControllerComponent
             ], 500);
         }
 
-        $added = $waf->generate_whitelist_rules($min_seen);
+        $added   = $waf->generate_whitelist_rules($min_seen);
+        $skipped = $waf->get_learning_skipped();
 
-        return new \WP_REST_Response([
-            'message' => sprintf(
-                /* translators: %d: number of firewall exceptions created */
+        $message = sprintf(
+            /* translators: %d: number of firewall exceptions created */
+            _n(
+                '%d firewall exception created.',
+                '%d firewall exceptions created.',
+                $added,
+                'forge12-security'
+            ),
+            $added
+        );
+
+        if ($skipped > 0) {
+            $message .= ' ' . sprintf(
+                /* translators: %d: number of learned matches that were not turned into exceptions */
                 _n(
-                    '%d firewall exception created.',
-                    '%d firewall exceptions created.',
-                    $added,
+                    '%d match was left out: it came from fewer than three different networks, or its rule (SQL injection, code execution, XSS) is only ever excepted by hand.',
+                    '%d matches were left out: they came from fewer than three different networks, or their rule (SQL injection, code execution, XSS) is only ever excepted by hand.',
+                    $skipped,
                     'forge12-security'
                 ),
-                $added
-            ),
+                $skipped
+            );
+        }
+
+        return new \WP_REST_Response([
+            'message' => $message,
             'created' => $added,
+            'skipped' => $skipped,
         ], 200);
     }
 
@@ -1623,10 +1801,40 @@ class Extension_REST_Firewall extends BaseControllerComponent
             $whitelist = [];
         }
 
+        $items = [];
+        foreach ($whitelist as $entry) {
+            if (is_array($entry)) {
+                $entry['fingerprint'] = self::whitelist_fingerprint($entry);
+            }
+            $items[] = $entry;
+        }
+
         return new \WP_REST_Response([
-            'items' => $whitelist,
-            'total' => count($whitelist),
+            'items' => $items,
+            'total' => count($items),
         ], 200);
+    }
+
+    /**
+     * Fingerprint of a whitelist entry's content.
+     *
+     * Stable for as long as the entry is unchanged and independent of its
+     * position, so a delete can name the entry it means. Never stored; it is
+     * computed from url_pattern, param and rule_ids on every read.
+     *
+     * @param array $entry The whitelist entry.
+     * @return string Lowercase SHA-256 hex digest.
+     */
+    public static function whitelist_fingerprint(array $entry): string
+    {
+        $rule_ids = array_values(array_filter(array_map('absint', (array) ($entry['rule_ids'] ?? []))));
+        sort($rule_ids);
+
+        return hash('sha256', (string) wp_json_encode([
+            (string) ($entry['url_pattern'] ?? ''),
+            (string) ($entry['param'] ?? ''),
+            $rule_ids,
+        ]));
     }
 
     /**
@@ -1691,35 +1899,130 @@ class Extension_REST_Firewall extends BaseControllerComponent
     }
 
     /**
-     * Delete a whitelist entry by its index.
+     * Delete a whitelist entry, identified by its content.
      *
-     * @param \WP_REST_Request $request The REST request containing the entry index (id).
-     * @return \WP_REST_Response Success or error message.
+     * The caller names the entry by the `fingerprint` from the list or by its
+     * content (`url_pattern`, `param`, `rule_ids`); the index in the path is
+     * then only a hint. If the list changed since it was read, the entry is
+     * looked up wherever it now is; if it is gone, nothing is deleted and the
+     * answer is 409. A delete by index alone is still accepted so existing
+     * callers keep working, but it answers with a `warning`: between reading
+     * the list and deleting, that position may name a different entry.
+     *
+     * @param \WP_REST_Request $request The REST request with the index (id) and the expected entry.
+     * @return \WP_REST_Response|\WP_Error Success or error message; a WP_Error
+     *                                    with status 409 when the entry is gone.
      * @since 3.0.0
+     * @since 3.11.5 The 409 is a WP_Error.
      */
-    public function delete_whitelist_entry(\WP_REST_Request $request): \WP_REST_Response
+    public function delete_whitelist_entry(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
     {
-        $index = (int) $request->get_param('id');
+        $index = absint($request->get_param('id'));
+
+        $expected = $this->expected_whitelist_fingerprint($request);
+        if ($expected instanceof \WP_REST_Response) {
+            return $expected;
+        }
 
         $whitelist = get_option('f12sec_waf_whitelist', []);
 
         if (!is_array($whitelist)) {
             $whitelist = [];
         }
+        $whitelist = array_values($whitelist);
 
-        if (!isset($whitelist[$index])) {
-            return new \WP_REST_Response([
-                'message' => __('Whitelist entry not found.', 'forge12-security'),
-            ], 404);
+        $warning = '';
+
+        if (null === $expected) {
+            if (!isset($whitelist[$index])) {
+                return new \WP_REST_Response([
+                    'message' => __('Whitelist entry not found.', 'forge12-security'),
+                ], 404);
+            }
+
+            $warning = __('Deleted by position only. Send the entry\'s fingerprint or content as well, otherwise a list changed in the meantime loses the wrong entry.', 'forge12-security');
+        } else {
+            $found = null;
+
+            // The position is the first guess; the content decides.
+            if (isset($whitelist[$index]) && is_array($whitelist[$index])
+                && hash_equals($expected, self::whitelist_fingerprint($whitelist[$index]))) {
+                $found = $index;
+            } else {
+                foreach ($whitelist as $position => $entry) {
+                    if (is_array($entry) && hash_equals($expected, self::whitelist_fingerprint($entry))) {
+                        $found = $position;
+                        break;
+                    }
+                }
+            }
+
+            if (null === $found) {
+                // A REST error in WordPress' own shape: code and message at the
+                // top as before, and data.status like every other error.
+                return new \WP_Error(
+                    'f12sec_whitelist_entry_changed',
+                    __('The whitelist entry no longer exists. The list has changed; nothing was deleted.', 'forge12-security'),
+                    ['status' => 409]
+                );
+            }
+
+            $index = $found;
         }
 
         array_splice($whitelist, $index, 1);
 
         update_option('f12sec_waf_whitelist', $whitelist);
 
-        return new \WP_REST_Response([
+        $data = [
             'message' => __('Whitelist entry removed successfully.', 'forge12-security'),
-        ], 200);
+            'index'   => $index,
+        ];
+        if ('' !== $warning) {
+            $data['warning'] = $warning;
+        }
+
+        return new \WP_REST_Response($data, 200);
+    }
+
+    /**
+     * Read which whitelist entry a delete request means.
+     *
+     * @param \WP_REST_Request $request The delete request.
+     * @return string|null|\WP_REST_Response The expected fingerprint, null when the
+     *                                       request names no entry, or a 400 answer.
+     */
+    private function expected_whitelist_fingerprint(\WP_REST_Request $request): string|null|\WP_REST_Response
+    {
+        $fingerprint = $request->get_param('fingerprint');
+
+        if (null !== $fingerprint && '' !== $fingerprint) {
+            $fingerprint = is_string($fingerprint) ? strtolower(trim($fingerprint)) : '';
+
+            if (!preg_match('/^[0-9a-f]{64}$/', $fingerprint)) {
+                return new \WP_REST_Response([
+                    'message' => __('Invalid whitelist entry fingerprint.', 'forge12-security'),
+                ], 400);
+            }
+
+            return $fingerprint;
+        }
+
+        $url_pattern = $request->get_param('url_pattern');
+        $param       = $request->get_param('param');
+        $rule_ids    = $request->get_param('rule_ids');
+
+        if (null === $url_pattern && null === $param && null === $rule_ids) {
+            return null;
+        }
+
+        // Normalised like add_whitelist_entry() stores it, so the same input
+        // gives the same fingerprint.
+        return self::whitelist_fingerprint([
+            'url_pattern' => is_string($url_pattern) ? $url_pattern : '',
+            'param'       => sanitize_text_field(is_string($param) ? $param : ''),
+            'rule_ids'    => (array) $rule_ids,
+        ]);
     }
 
     // -------------------------------------------------------------------------

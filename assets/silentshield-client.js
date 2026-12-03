@@ -18,10 +18,32 @@
         return;
     }
 
+    // Tell the server whether the client actually loaded. Only then does a
+    // form without the behaviour nonce say "script", rather than "no
+    // JavaScript" or "the service was down"; the server refuses only that case.
+    function mark(state) {
+        var forms = document.querySelectorAll('#loginform, #registerform, #lostpasswordform');
+
+        for (var i = 0; i < forms.length; i++) {
+            var field = forms[i].querySelector('input[name="f12sec_behaviour_client"]');
+
+            if (!field) {
+                field = document.createElement('input');
+                field.type = 'hidden';
+                field.name = 'f12sec_behaviour_client';
+                forms[i].appendChild(field);
+            }
+
+            field.value = state;
+        }
+    }
+
     var s = document.createElement('script');
     s.src = data.url + '/client.js?k=' + encodeURIComponent(data.key)
         + '&site=' + encodeURIComponent(location.hostname);
     s.async = true;
     s.crossOrigin = 'anonymous';
+    s.onload = function () { mark('loaded'); };
+    s.onerror = function () { mark('failed'); };
     document.head.appendChild(s);
 })();

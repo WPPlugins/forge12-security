@@ -22,11 +22,11 @@ import LiveTraffic from './pages/LiveTraffic';
 import AIBots from './pages/AIBots';
 import Privacy from './pages/Privacy';
 import { ROUTES } from './utils/constants';
-import { getRegisteredRoutes } from './utils/extensions';
+import { getAddedRoutes } from './utils/extensions';
 
 const App = () => {
     const isLicensed = window.f12Security?.isLicensed ?? false;
-    const extensionRoutes = getRegisteredRoutes();
+    const extensionRoutes = getAddedRoutes(Object.values(ROUTES));
 
     // The enrolment screen every role can reach. It carries one page, no
     // sidebar and no onboarding: the person who opened it came to set up their

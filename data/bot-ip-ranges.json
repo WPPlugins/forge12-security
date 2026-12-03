@@ -3,7 +3,7 @@
     "feeds": {
         "google-crawlers": {
             "vendor": "Google",
-            "label": "Googlebot und die \u00fcbrigen Standard-Crawler",
+            "label": "Googlebot und die übrigen Standard-Crawler",
             "url": "https://developers.google.com/static/crawling/ipranges/common-crawlers.json",
             "creationTime": "2026-11-02T15:46:04.000000",
             "fetched": "2026-11-03T06:49:31+00:00",
@@ -610,7 +610,7 @@
         },
         "google-user": {
             "vendor": "Google",
-            "label": "Von Nutzern ausgel\u00f6ste Abrufe aus Google-Netzen",
+            "label": "Von Nutzern ausgelöste Abrufe aus Google-Netzen",
             "url": "https://developers.google.com/static/crawling/ipranges/user-triggered-fetchers-google.json",
             "creationTime": "2026-11-02T15:46:07.000000",
             "fetched": "2026-11-03T06:49:31+00:00",
@@ -2086,33 +2086,9 @@
                 "54.232.116.4/32"
             ]
         },
-        "cloudflare": {
-            "vendor": "Cloudflare",
-            "label": "Cloudflare-Proxy",
-            "url": "https://www.cloudflare.com/ips-v4",
-            "creationTime": "",
-            "fetched": "2026-11-03T06:49:33+00:00",
-            "prefixes": [
-                "103.21.244.0/22",
-                "103.22.200.0/22",
-                "103.31.4.0/22",
-                "104.16.0.0/13",
-                "104.24.0.0/14",
-                "108.162.192.0/18",
-                "131.0.72.0/22",
-                "141.101.64.0/18",
-                "162.158.0.0/15",
-                "172.64.0.0/13",
-                "173.245.48.0/20",
-                "188.114.96.0/20",
-                "190.93.240.0/20",
-                "197.234.240.0/22",
-                "198.41.128.0/17"
-            ]
-        },
         "uptimerobot": {
             "vendor": "UptimeRobot",
-            "label": "UptimeRobot-Pr\u00fcfpunkte",
+            "label": "UptimeRobot-Prüfpunkte",
             "url": "https://uptimerobot.com/inc/files/ips/IPv4.txt",
             "creationTime": "",
             "fetched": "2026-11-03T06:49:33+00:00",
@@ -2220,22 +2196,6 @@
                 "78.47.98.55/32",
                 "88.99.80.227/32",
                 "91.99.101.207/32"
-            ]
-        },
-        "cloudflare-v6": {
-            "vendor": "Cloudflare",
-            "label": "Cloudflare-Proxy (IPv6)",
-            "url": "https://www.cloudflare.com/ips-v6",
-            "creationTime": "",
-            "fetched": "2026-11-03T06:49:33+00:00",
-            "prefixes": [
-                "2400:cb00::/32",
-                "2405:8100::/32",
-                "2405:b500::/32",
-                "2606:4700::/32",
-                "2803:f800::/32",
-                "2a06:98c0::/29",
-                "2c0f:f248::/32"
             ]
         }
     }

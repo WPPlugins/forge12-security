@@ -101,7 +101,7 @@ const RestRoutes = () => {
     const refused = observed.filter((r) => r.blocked_hits > 0);
 
     const decisionControl = (route, decision) => (
-        <div className="f12-btn-group" role="group" style={{ display: 'flex', gap: 4, flexWrap: 'nowrap' }}>
+        <div className="f12-btn-group" role="group" style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
             {[
                 { value: 'default', label: __('Follow the setting', 'forge12-security') },
                 { value: 'allow', label: __('Always open', 'forge12-security') },
@@ -187,7 +187,7 @@ const RestRoutes = () => {
                                 <tr key={row.route}>
                                     <td>
                                         <RouteIcon size={13} style={{ verticalAlign: 'middle', marginRight: 6 }} />
-                                        <code style={{ whiteSpace: 'nowrap' }}>{row.route}</code>
+                                        <code style={{ overflowWrap: 'anywhere' }}>{row.route}</code>
                                         {row.decision === 'allow' && (
                                             <span className="f12-badge f12-badge--success" style={{ marginLeft: 6 }}>
                                                 {__('open', 'forge12-security')}

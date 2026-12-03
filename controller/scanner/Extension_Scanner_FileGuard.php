@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
 
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\RequestInput;
 use Forge12\Security\Core\ScanExclusions;
 use Forge12\Security\Forge12_Security;
 
@@ -94,6 +95,34 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
      * @since 3.3.22
      */
     public const OPTION_ALWAYS_LOADED = 'f12_security_always_loaded';
+
+    /**
+     * Core files that could not be checked, and when that was last said.
+     *
+     * Path => Unix timestamp (UTC). Not autoloaded: it is only read on the
+     * rare request where a core file is new to the inventory and the checksum
+     * manifest cannot be loaded.
+     *
+     * @since 3.11.5
+     */
+    public const OPTION_UNVERIFIABLE = 'f12_security_file_guard_unverifiable';
+
+    /**
+     * How long a note about an unverifiable file stands before it is repeated.
+     *
+     * index.php is requested on nearly every page view. A note per request
+     * would be the flood that once put 1,663 critical entries into one log.
+     *
+     * @since 3.11.5
+     */
+    private const UNVERIFIABLE_NOTE_INTERVAL = 86400;
+
+    /**
+     * At most this many paths are remembered for the note above.
+     *
+     * @since 3.11.5
+     */
+    private const UNVERIFIABLE_NOTE_MAX = 100;
 
     /**
      * Entry points WordPress itself is expected to be reached through.
@@ -276,13 +305,25 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
             return;
         }
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitized on the next line.
-        $script = isset($_SERVER['SCRIPT_FILENAME'])
-            ? wp_normalize_path(sanitize_text_field(wp_unslash($_SERVER['SCRIPT_FILENAME'])))
-            : '';
+        $script = self::executing_script();
 
         if ('' === $script || !is_file($script)) {
             return;
+        }
+
+        // A path with a detour in it ("uploads/../plugins/x.php") would be
+        // judged by the directory it names first rather than the one it ends
+        // in. Only then is it resolved: resolving every path would also follow
+        // symlinks, and a plugin linked in from elsewhere would then count as
+        // outside the installation.
+        if (preg_match('#(^|/)\.{1,2}(/|$)#', $script)) {
+            $real = realpath($script);
+
+            if (false === $real) {
+                return;
+            }
+
+            $script = wp_normalize_path($real);
         }
 
         // Through PathMap, so that a content directory outside the WordPress
@@ -507,15 +548,21 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
 
         // wp-admin serves dozens of legitimate scripts directly.
         if (0 === strpos($relative, 'wp-admin/')) {
-            return $is_new && !$this->is_published_original($absolute_path)
-                ? __('a wp-admin file that is neither original nor part of the installation', 'forge12-security')
-                : null;
+            return $this->judge_new(
+                $absolute_path,
+                $relative,
+                $is_new,
+                __('a wp-admin file that is neither original nor part of the installation', 'forge12-security')
+            );
         }
 
         if (in_array($relative, self::CORE_ENTRY_POINTS, true)) {
-            return $is_new && !$this->is_published_original($absolute_path)
-                ? __('a modified core entry point', 'forge12-security')
-                : null;
+            return $this->judge_new(
+                $absolute_path,
+                $relative,
+                $is_new,
+                __('a modified core entry point', 'forge12-security')
+            );
         }
 
         // wp-includes is a library directory. Nothing in it should ever be the
@@ -534,9 +581,12 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
         // the file appeared after the installation was last known to be sane
         // and is not something its author published.
         if (0 === strpos($relative, 'wp-content/plugins/') || 0 === strpos($relative, 'wp-content/themes/')) {
-            return $is_new && !$this->is_published_original($absolute_path)
-                ? __('a PHP file that appeared after the last known-good point', 'forge12-security')
-                : null;
+            return $this->judge_new(
+                $absolute_path,
+                $relative,
+                $is_new,
+                __('a PHP file that appeared after the last known-good point', 'forge12-security')
+            );
         }
 
         // Anything else executing inside the installation is unusual by itself —
@@ -549,9 +599,94 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
         // was updated any other way every one of them is "new" and each request
         // was reported as critical. The checksum answers from the other side: a
         // modified copy does not match, and is reported exactly as before.
-        return $is_new && !$this->is_published_original($absolute_path)
-            ? __('an unrecognised PHP file outside the usual directories', 'forge12-security')
-            : null;
+        return $this->judge_new(
+            $absolute_path,
+            $relative,
+            $is_new,
+            __('an unrecognised PHP file outside the usual directories', 'forge12-security')
+        );
+    }
+
+    /**
+     * The verdict for a file that may be new, asked of its published checksum.
+     *
+     * A known checksum decides: matching clears the file, not matching keeps
+     * the reason. When the checksum source cannot be reached for a file
+     * WordPress itself ships, there is no answer either way, and refusing the
+     * request on that basis took a site's front page offline whenever
+     * wordpress.org was out of reach. So the file goes through and the fact
+     * that it could not be checked is written to the log instead.
+     *
+     * @param string $absolute_path Absolute path to the script.
+     * @param string $relative      ABSPATH-relative path.
+     * @param bool   $is_new        Whether the inventory accounts for the file.
+     * @param string $reason        What to report when it is not the original.
+     * @return string|null The reason, or null when there is nothing to report.
+     * @since  3.11.5
+     */
+    private function judge_new(string $absolute_path, string $relative, bool $is_new, string $reason): ?string
+    {
+        if (!$is_new) {
+            return null;
+        }
+
+        $origin = $this->published_origin($absolute_path);
+
+        if (Extension_Scanner_FileIntegrity::ORIGIN_ORIGINAL === $origin) {
+            return null;
+        }
+
+        if (Extension_Scanner_FileIntegrity::ORIGIN_UNVERIFIABLE === $origin) {
+            $this->note_unverifiable($relative);
+
+            return null;
+        }
+
+        return $reason;
+    }
+
+    /**
+     * Say once that a core file could not be checked.
+     *
+     * Once per file and day, not once per request: index.php is behind nearly
+     * every page view, and the outage that causes this tends to last.
+     *
+     * @param string $relative ABSPATH-relative path.
+     * @return void
+     * @since  3.11.5
+     */
+    private function note_unverifiable(string $relative): void
+    {
+        $noted = get_option(self::OPTION_UNVERIFIABLE, []);
+        $noted = is_array($noted) ? $noted : [];
+        $now   = time();
+
+        if (isset($noted[$relative]) && ($now - (int) $noted[$relative]) < self::UNVERIFIABLE_NOTE_INTERVAL) {
+            return;
+        }
+
+        // Written before the entry, like the always-loaded fingerprint: a
+        // failure in between must not turn into an entry on every request.
+        $noted[$relative] = $now;
+        arsort($noted);
+        $noted = array_slice($noted, 0, self::UNVERIFIABLE_NOTE_MAX, true);
+        update_option(self::OPTION_UNVERIFIABLE, $noted, false);
+
+        do_action(
+            'forge12_security/log',
+            'file_guard_unverifiable',
+            sprintf(
+                /* translators: %s: file path */
+                __('File Guard could not check %s: the checksums published by WordPress.org could not be loaded. The file was not blocked; it is checked again once the checksums are available.', 'forge12-security'),
+                $relative
+            ),
+            'warning',
+            [
+                'file'    => $relative,
+                'reason'  => 'checksums_unavailable',
+                'blocked' => false,
+            ]
+        );
     }
 
     /**
@@ -569,6 +704,33 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
     private static function honours_exclusion(string $relative): bool
     {
         return 0 !== strpos($relative, 'wp-includes/') && false === strpos($relative, 'wp-content/uploads/');
+    }
+
+    /**
+     * The file PHP is executing for this request, named as it is on disk.
+     *
+     * SCRIPT_FILENAME is set by the web server, not sent by the client, and it
+     * is compared against the filesystem and against stored paths. Any change
+     * to it makes that comparison miss, and the name of a dropped file is the
+     * attacker's to choose. sanitize_text_field() deletes percent-encoded
+     * octets, collapses whitespace and strips anything shaped like a tag, so
+     * "a%41b.php" or "x  y.php" was looked up under a name that did not exist
+     * and both this guard and the block list let it run. wp_unslash() in front
+     * of it removed every backslash of a Windows path.
+     *
+     * So the value is read through RequestInput::script_filename(), which
+     * only checks it and removes slashes only once WordPress has added them.
+     * Separators are normalised here, which is what wp_normalize_path() does
+     * to the stored paths as well.
+     *
+     * @return string Absolute path with forward slashes, or '' when unusable.
+     * @since  3.11.5
+     */
+    public static function executing_script(): string
+    {
+        $script = RequestInput::script_filename();
+
+        return '' === $script ? '' : wp_normalize_path($script);
     }
 
     /**
@@ -620,21 +782,28 @@ class Extension_Scanner_FileGuard extends BaseControllerComponent
     }
 
     /**
-     * Ask the integrity scanner whether the file is a published original.
+     * Ask the integrity scanner where the file stands against its checksum.
      *
      * @param string $absolute_path Absolute path to the file.
-     * @return bool True when it matches its published checksum.
-     * @since  3.3.0
+     * @return string One of Extension_Scanner_FileIntegrity::ORIGIN_*.
+     * @since  3.11.5
      */
-    private function is_published_original(string $absolute_path): bool
+    private function published_origin(string $absolute_path): string
     {
         $controller = Forge12_Security::getInstance()->get_controller(ControllerScanner::class);
         $integrity = $controller ? $controller->get_extension('file_integrity') : null;
 
-        if (!$integrity || !method_exists($integrity, 'is_published_original')) {
-            return false;
+        if ($integrity && method_exists($integrity, 'published_origin')) {
+            return (string) $integrity->published_origin($absolute_path);
         }
 
-        return $integrity->is_published_original($absolute_path);
+        // Something else answers for file integrity and only knows yes or no.
+        if ($integrity && method_exists($integrity, 'is_published_original')) {
+            return $integrity->is_published_original($absolute_path)
+                ? Extension_Scanner_FileIntegrity::ORIGIN_ORIGINAL
+                : Extension_Scanner_FileIntegrity::ORIGIN_NOT_ORIGINAL;
+        }
+
+        return Extension_Scanner_FileIntegrity::ORIGIN_NOT_ORIGINAL;
     }
 }

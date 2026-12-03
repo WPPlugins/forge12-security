@@ -19,6 +19,7 @@ require_once __DIR__ . '/Extension_UI_DashboardWidget.php';
 require_once __DIR__ . '/Extension_UI_Onboarding.php';
 require_once __DIR__ . '/Extension_UI_CronNotice.php';
 require_once __DIR__ . '/Extension_UI_AlertPrompt.php';
+require_once __DIR__ . '/Extension_UI_ProxyNotice.php';
 
 /**
  * UI controller that manages the admin interface, menu registration, and asset enqueuing.
@@ -42,6 +43,7 @@ class ControllerUI extends BaseController
         $this->extensions['onboarding'] = new Extension_UI_Onboarding($this);
         $this->extensions['cron_notice'] = new Extension_UI_CronNotice($this);
         $this->extensions['alert_prompt'] = new Extension_UI_AlertPrompt($this);
+        $this->extensions['proxy_notice'] = new Extension_UI_ProxyNotice($this);
 
         add_action('admin_enqueue_scripts', [$this, 'enqueue_assets']);
     }
@@ -126,14 +128,7 @@ class ControllerUI extends BaseController
             return;
         }
 
-        $settings = $app->get_settings();
-        // The keys themselves never go into the page. The screen still has to know
-        // that they exist and what the service last said about the account, or a
-        // freshly loaded page shows neither the key section nor its notice.
-        $settings['hardening_silentshield_api_key_saved']    = !empty($settings['hardening_silentshield_api_key']);
-        $settings['hardening_silentshield_server_key_saved'] = !empty($settings['hardening_silentshield_server_key']);
-        $settings['hardening_silentshield_avv_required']     = SilentShield_Transport_Http::avv_required();
-        unset($settings['hardening_silentshield_api_key'], $settings['hardening_silentshield_server_key']);
+        $settings = $this->page_settings();
 
         $standalone = strpos($hook, Extension_Auth_TwoFactor::ENROLMENT_SLUG) !== false ? '2fa' : '';
 
@@ -151,6 +146,30 @@ class ControllerUI extends BaseController
             'silentshield'   => ['base' => SilentShield_Links::base()],
             'canManageUsers' => true,
         ]) . ';', 'before');
+    }
+
+    /**
+     * The settings handed to the admin page as window.f12Security.settings.
+     *
+     * No credential goes into the page source. The SilentShield keys reach the
+     * screen as flags, which is what it reads; every other secret as the same
+     * mask GET /settings answers with, so a field shows "set" either way.
+     *
+     * @return array
+     * @since  3.11.5
+     */
+    public function page_settings(): array
+    {
+        $settings = $this->get_app()->get_settings();
+        // The screen still has to know that the keys exist and what the service
+        // last said about the account, or a freshly loaded page shows neither
+        // the key section nor its notice.
+        $settings['hardening_silentshield_api_key_saved']    = !empty($settings['hardening_silentshield_api_key']);
+        $settings['hardening_silentshield_server_key_saved'] = !empty($settings['hardening_silentshield_server_key']);
+        $settings['hardening_silentshield_avv_required']     = SilentShield_Transport_Http::avv_required();
+        unset($settings['hardening_silentshield_api_key'], $settings['hardening_silentshield_server_key']);
+
+        return Extension_REST_Settings::mask_secrets($settings);
     }
 
     /**

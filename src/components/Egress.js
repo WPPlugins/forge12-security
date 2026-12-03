@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from '@wordpress/element';
-import { __, sprintf } from '@wordpress/i18n';
+import { __, _n, sprintf } from '@wordpress/i18n';
 import Card from './Card';
 import DataTable from './DataTable';
 import { showToast } from './Toast';
@@ -60,7 +60,23 @@ const Egress = () => {
     };
 
     const columns = [
-        { key: 'host', label: __('Destination', 'forge12-security'), render: (h) => <span className="f12-mono">{h}</span> },
+        {
+            key: 'host',
+            label: __('Destination', 'forge12-security'),
+            // A destination that first turned up after the learning phase is
+            // listed but not part of the baseline until somebody accepts it
+            // (F12S-49). Said in words, not only by colour.
+            render: (h, row) => (
+                <>
+                    <span className="f12-mono">{h}</span>
+                    {row?.unconfirmed && (
+                        <span className="f12-text-warning" style={{ display: 'block', fontSize: 12 }}>
+                            {__('New since the learning phase, not confirmed yet', 'forge12-security')}
+                        </span>
+                    )}
+                </>
+            ),
+        },
         {
             key: 'origins',
             label: __('Sent by', 'forge12-security'),
@@ -90,6 +106,7 @@ const Egress = () => {
 
     const items = data?.items || [];
     const ready = data?.readiness?.ready;
+    const unconfirmed = items.filter((item) => item.unconfirmed).length;
 
     return (
         <Card
@@ -111,6 +128,21 @@ const Egress = () => {
                     {ready
                         ? __('The list has settled: nothing new has appeared for a while, and every scheduled job has had its turn. Refusing unknown destinations can be switched on with Pro.', 'forge12-security')
                         : (data.readiness?.reason || __('The list is still filling up.', 'forge12-security'))}
+                </p>
+            )}
+
+            {unconfirmed > 0 && (
+                <p className="f12-notice f12-notice--warning" role="status">
+                    {sprintf(
+                        /* translators: %d: number of outgoing destinations nobody has confirmed */
+                        _n(
+                            '%d destination appeared after the learning phase. It is not part of the baseline until you confirm it with "This one is fine".',
+                            '%d destinations appeared after the learning phase. They are not part of the baseline until you confirm them with "This one is fine".',
+                            unconfirmed,
+                            'forge12-security'
+                        ),
+                        unconfirmed
+                    )}
                 </p>
             )}
 

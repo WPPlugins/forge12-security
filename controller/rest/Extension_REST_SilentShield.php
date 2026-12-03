@@ -47,6 +47,14 @@ class Extension_REST_SilentShield extends BaseControllerComponent
                 'methods'             => 'POST',
                 'callback'            => [$this, 'set_debug'],
                 'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    // Declared, so "false" arrives as false: a plain (bool)
+                    // cast turned the request to switch off into one to switch on.
+                    'on' => [
+                        'type'    => 'boolean',
+                        'default' => false,
+                    ],
+                ],
             ],
         ]);
     }
@@ -56,7 +64,7 @@ class Extension_REST_SilentShield extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -65,7 +73,7 @@ class Extension_REST_SilentShield extends BaseControllerComponent
      */
     public function set_debug(\WP_REST_Request $request): \WP_REST_Response
     {
-        SilentShield_Debug::set((bool) $request->get_param('on'));
+        SilentShield_Debug::set(true === rest_sanitize_boolean($request->get_param('on')));
 
         return new \WP_REST_Response(['debug_until' => SilentShield_Debug::until()], 200);
     }

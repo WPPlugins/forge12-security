@@ -203,12 +203,12 @@ class Extension_UI_CronNotice extends BaseControllerComponent
                 'cron_schedule_repaired',
                 sprintf(
                     /* translators: 1: number of removed entries, 2: comma-separated hook names */
-                    __('%1$d unrunnable WP-Cron entries were removed by an administrator: %2$s', 'forge12-security'),
+                    _n('%1$d unrunnable WP-Cron entry was removed by an administrator: %2$s', '%1$d unrunnable WP-Cron entries were removed by an administrator: %2$s', count($removed), 'forge12-security'),
                     count($removed),
                     $hooks
                 ),
                 'warning',
-                [LogText::KEY => LogText::of('%1$d unrunnable WP-Cron entries were removed by an administrator: %2$s', [count($removed), $hooks])]
+                [LogText::KEY => LogText::plural('%1$d unrunnable WP-Cron entry was removed by an administrator: %2$s', '%1$d unrunnable WP-Cron entries were removed by an administrator: %2$s', count($removed), [count($removed), $hooks])]
             );
         }
 

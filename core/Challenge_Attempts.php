@@ -49,6 +49,9 @@ final class Challenge_Attempts
 
     private const LOCK_PREFIX = 'f12sec_chl_';
 
+    /** Showings per network, across User-Agents. */
+    private const NETWORK_PREFIX = 'f12sec_chn_';
+
     /** Wrong answers after which a visitor is held back; the operator can change it, 0 switches the timeout off. */
     public const LOCKOUT_FAILURES = 20;
 
@@ -103,6 +106,67 @@ final class Challenge_Attempts
         self::add_strike($key);
 
         return $row['failed'];
+    }
+
+    /**
+     * Count one showing of the challenge page for a network, whatever its User-Agent.
+     *
+     * Lives as long as the visitor's own counters (WINDOW, from the first count).
+     *
+     * @param string $network Key from Challenge_Identity::network_key().
+     * @return int Showings for the network, this one included.
+     * @since  3.11.5
+     */
+    public static function record_network_shown(string $network): int
+    {
+        if (!self::is_key($network)) {
+            return 0;
+        }
+
+        $row = self::read_network($network);
+        $row['shown']++;
+
+        set_transient(self::NETWORK_PREFIX . $network, $row, max(1, self::WINDOW - (self::clock() - $row['since'])));
+
+        return $row['shown'];
+    }
+
+    /**
+     * Showings of the challenge page to a network within the window.
+     *
+     * @param string $network Key from Challenge_Identity::network_key().
+     * @return int
+     * @since  3.11.5
+     */
+    public static function network_shown(string $network): int
+    {
+        return self::is_key($network) ? self::read_network($network)['shown'] : 0;
+    }
+
+    /**
+     * Start the timeout for a visitor now, for the operator's number of minutes.
+     *
+     * The same timeout wrong answers lead to; it ends by itself. A timeout that
+     * is already running is left as it is.
+     *
+     * @param string $key Key from Challenge_Identity::key().
+     * @return void
+     * @since  3.11.5
+     */
+    public static function lock(string $key): void
+    {
+        if (!self::is_key($key)) {
+            return;
+        }
+
+        $now = self::clock();
+        $row = self::read_lock($key);
+
+        if ($row['until'] > $now) {
+            return;
+        }
+
+        self::write_lock($key, ['count' => 0, 'since' => $now, 'until' => $now + self::lockout_seconds()]);
     }
 
     /**
@@ -290,6 +354,30 @@ final class Challenge_Attempts
         $left = max($row['until'] - self::clock(), self::LOCKOUT_WINDOW - (self::clock() - $row['since']), 1);
 
         set_transient(self::LOCK_PREFIX . $key, $row, $left);
+    }
+
+    /**
+     * Network counter, empty once its window has run out.
+     *
+     * @param string $network Network key.
+     * @return array{shown: int, since: int}
+     */
+    private static function read_network(string $network): array
+    {
+        $empty = ['shown' => 0, 'since' => self::clock()];
+        $row   = get_transient(self::NETWORK_PREFIX . $network);
+
+        if (!is_array($row)) {
+            return $empty;
+        }
+
+        $row = array_merge($empty, array_map('intval', array_intersect_key($row, $empty)));
+
+        if (self::clock() - $row['since'] >= self::WINDOW) {
+            return $empty;
+        }
+
+        return $row;
     }
 
     private static function is_key(string $key): bool

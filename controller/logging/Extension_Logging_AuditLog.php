@@ -535,6 +535,33 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
     }
 
     /**
+     * The settings array from an option value, without ever building an object.
+     *
+     * update_option hands over the value as it was given, which can be a
+     * serialized string. maybe_unserialize() would instantiate any class named
+     * in it, and an object's __wakeup()/__destruct() runs code; the settings
+     * are plain arrays, so classes are not allowed (same rule as F12S-44).
+     *
+     * @param mixed $value The option value.
+     * @return array|null The array, or null when the value is not one.
+     */
+    private static function settings_array(mixed $value): ?array
+    {
+        if (is_array($value)) {
+            return $value;
+        }
+
+        if (is_string($value) && is_serialized($value)) {
+            // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes false: no object is ever created.
+            $data = @unserialize($value, ['allowed_classes' => false]);
+
+            return is_array($data) ? $data : null;
+        }
+
+        return null;
+    }
+
+    /**
      * Log a security-relevant option update.
      *
      * Only logs changes to options listed in MONITORED_OPTIONS. Values are
@@ -550,8 +577,8 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
     {
         // Detect audit log being disabled — log BEFORE it takes effect
         if ($option === 'f12_security_settings') {
-            $old_settings = maybe_unserialize($old_value);
-            $new_settings = maybe_unserialize($new_value);
+            $old_settings = self::settings_array($old_value);
+            $new_settings = self::settings_array($new_value);
             if (is_array($old_settings) && is_array($new_settings)) {
                 if (($old_settings['audit_log_enabled'] ?? false) && !($new_settings['audit_log_enabled'] ?? false)) {
                     // Force log even though audit is being disabled
@@ -944,7 +971,7 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
 
                 do_action('forge12_security/log', $event_type, sprintf(
                     /* translators: 1: event count, 2: event type */
-                    __('%1$d events of type "%2$s" occurred (coalesced).', 'forge12-security'),
+                    _n('%1$d event of type "%2$s" occurred (coalesced).', '%1$d events of type "%2$s" occurred (coalesced).', (int) $count, 'forge12-security'),
                     $count,
                     $event_type
                 ), $highest_severity, [

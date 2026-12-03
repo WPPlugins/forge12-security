@@ -74,8 +74,30 @@ class Extension_Hardening_Headers extends BaseControllerComponent
         header('Permissions-Policy: camera=(), microphone=(), geolocation=()');
 
         if (is_ssl()) {
-            header('Strict-Transport-Security: max-age=31536000; includeSubDomains');
+            header('Strict-Transport-Security: ' . $this->hsts_value());
         }
+    }
+
+    /**
+     * The value of the Strict-Transport-Security header.
+     *
+     * includeSubDomains only when the operator switched it on. It used to be
+     * sent always: a browser that saw it once refused plain HTTP on every
+     * subdomain for a year — a shop, a webmail, a device page without a
+     * certificate — and nothing on the WordPress side could take that back
+     * (F12S-54). Sites that had it get the header without it from now on; an
+     * operator who wants it back says so with the switch.
+     *
+     * @return string
+     * @since  3.11.5
+     */
+    public function hsts_value(): string
+    {
+        $settings = Forge12_Security::getInstance()->get_settings();
+
+        return !empty($settings['hardening_hsts_include_subdomains'])
+            ? 'max-age=31536000; includeSubDomains'
+            : 'max-age=31536000';
     }
 
     /**

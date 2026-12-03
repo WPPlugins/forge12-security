@@ -131,16 +131,46 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         if (wp_doing_cron()) {
             return $this->pass('exempt_cron');
         }
-        if ($this->is_rest_request()) {
-            return $this->pass('exempt_rest');
-        }
+        $rest = $this->is_rest_request();
+
         if (TrustedIPs::is_current_request_trusted()) {
-            return $this->pass('exempt_trusted_ip');
+            return $this->pass($rest ? 'exempt_rest' : 'exempt_trusted_ip');
         }
         if ($this->is_logged_in()) {
-            return $this->pass('exempt_logged_in');
+            return $this->pass($rest ? 'exempt_rest' : 'exempt_logged_in');
         }
 
+        $verdict = $this->evaluate_listed($settings, $account_on, $network_on);
+
+        if (!$rest) {
+            return $verdict;
+        }
+
+        // The REST API was exempt as a whole, so an address the service had
+        // put on the block list kept calling every anonymous endpoint
+        // (F12S-48). A challenge page means nothing to an API client, so a
+        // challenge there still lets the request through; a block holds,
+        // unless the request signs in with an application password, which is
+        // how an operator's own tools reach the API without a cookie.
+        if ('block' === $verdict['action'] && !$this->has_valid_application_password()) {
+            $verdict['reason'] = 'rest_blocked';
+
+            return $verdict;
+        }
+
+        return $this->pass('exempt_rest');
+    }
+
+    /**
+     * What the lists say about the current request, past the exemptions.
+     *
+     * @param array $settings   Plugin settings.
+     * @param bool  $account_on Whether the account list is switched on.
+     * @param bool  $network_on Whether an add-on answers for the network list.
+     * @return array The verdict, shaped as evaluate() returns it.
+     */
+    private function evaluate_listed(array $settings, bool $account_on, bool $network_on): array
+    {
         $mode = isset($settings['hardening_silentshield_feed_mode']) && is_string($settings['hardening_silentshield_feed_mode'])
             ? $settings['hardening_silentshield_feed_mode']
             : 'log';
@@ -243,7 +273,50 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
             return array_merge($verdict, ['action' => 'challenge', 'would' => 'challenge', 'reason' => 'submission_failed', 'downgraded' => false]);
         }
 
+        // A block on the login page that cannot be turned into a challenge —
+        // the login POST itself, or a client that does not ask for HTML — used
+        // to be let through, so a blocked address kept posting passwords to
+        // wp-login.php (F12S-48). The way back in stays open: the login page
+        // shows the challenge, and whoever solved it carries the pass cookie
+        // that was checked above.
+        if (!empty($verdict['downgraded']) && 'skip' === $verdict['action']) {
+            return array_merge($verdict, ['action' => 'block', 'would' => 'block', 'reason' => 'block_not_page_view', 'downgraded' => false]);
+        }
+
         return $verdict;
+    }
+
+    /**
+     * Whether the request signs in with a valid application password.
+     *
+     * Asked only for a REST request that would otherwise be blocked, so the
+     * cost of checking the password is paid by nobody else. At plugins_loaded
+     * REST_REQUEST is not defined yet, and WordPress only accepts an
+     * application password for an API request; the check is told that this
+     * is one for its own duration.
+     *
+     * @return bool
+     */
+    private function has_valid_application_password(): bool
+    {
+        if (!isset($_SERVER['PHP_AUTH_USER']) || !isset($_SERVER['PHP_AUTH_PW']) || !function_exists('wp_validate_application_password')) {
+            return false;
+        }
+
+        $is_api = static function (): bool {
+            return true;
+        };
+        add_filter('application_password_is_api_request', $is_api, PHP_INT_MAX);
+
+        try {
+            $user_id = wp_validate_application_password(false);
+        } catch (\Throwable $e) {
+            $user_id = false;
+        } finally {
+            remove_filter('application_password_is_api_request', $is_api, PHP_INT_MAX);
+        }
+
+        return is_int($user_id) && $user_id > 0;
     }
 
     /**
@@ -537,7 +610,7 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         ob_start();
 
         try {
-            SilentShield_Challenge::render($this->network_unblock());
+            SilentShield_Challenge::render($this->network_unblock(), $this->noscript_unblock());
         } catch (\Throwable $e) {
             while (ob_get_level() > $level) {
                 ob_end_clean();
@@ -605,27 +678,74 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
      */
     private function unblock_pointer(): array
     {
+        $code = $this->account_unblock_code();
+
+        if ('' === $code) {
+            return [];
+        }
+
+        return [
+            'text'  => __('If you are a real person and think this is a mistake, you can ask for the block to be lifted. Please quote this code:', 'forge12-security'),
+            'code'  => $code,
+            'url'   => SilentShield_Links::unblock($code),
+            'label' => __('Ask for the block to be lifted', 'forge12-security'),
+        ];
+    }
+
+    /**
+     * What a visitor without JavaScript, challenged from the account list, can do instead of solving the task.
+     *
+     * Only when the operator switched it on (hardening_silentshield_noscript_code, off by default): a bot that runs no
+     * JavaScript reads the code as well. Printed only inside <noscript>, so a browser running JavaScript never shows it.
+     * Same conditions as the pointer on the block page. A challenge from the network list shows its own code openly already.
+     *
+     * @return array{text: string, code: string, url: string, label: string}|array{} Empty when there is nothing to offer.
+     */
+    private function noscript_unblock(): array
+    {
+        if ('' !== $this->network_code) {
+            return [];
+        }
+
+        $settings = Forge12_Security::getInstance()->get_settings();
+
+        if (empty($settings['hardening_silentshield_noscript_code'])) {
+            return [];
+        }
+
+        $code = $this->account_unblock_code();
+
+        if ('' === $code) {
+            return [];
+        }
+
+        return [
+            'text'  => __('If you cannot turn on JavaScript, you can ask for this check to be lifted instead. Please quote this code:', 'forge12-security'),
+            'code'  => $code,
+            'url'   => SilentShield_Links::unblock($code),
+            'label' => __('Ask for the challenge to be lifted', 'forge12-security'),
+        ];
+    }
+
+    /**
+     * The code a visitor quotes to have an entry of the account list lifted.
+     *
+     * Only while the service says it takes requests (signed in the list), and only when both halves of the code are known.
+     *
+     * @return string "<account_scope>.<fingerprint>", '' when there is none to offer.
+     */
+    private function account_unblock_code(): string
+    {
         try {
             if (!SilentShield_Feed::unblock_offered()) {
-                return [];
+                return '';
             }
 
             $fp = SilentShield_Fingerprint::for_current_request();
 
-            if ('' === $fp) {
-                return [];
-            }
-
-            $code = SilentShield_Feed::account_scope() . '.' . $fp;
-
-            return [
-                'text'  => __('If you are a real person and think this is a mistake, you can ask for the block to be lifted. Please quote this code:', 'forge12-security'),
-                'code'  => $code,
-                'url'   => SilentShield_Links::unblock($code),
-                'label' => __('Ask for the block to be lifted', 'forge12-security'),
-            ];
+            return '' === $fp ? '' : SilentShield_Feed::account_scope() . '.' . $fp;
         } catch (\Throwable $e) {
-            return [];
+            return '';
         }
     }
 
@@ -647,10 +767,72 @@ class Extension_Firewall_SilentShieldGate extends BaseControllerComponent
         $this->send_nocache_headers();
         $this->send_header('X-Robots-Tag: noindex, nofollow');
 
-        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Built by SilentShield_Challenge::render(), whose partial escapes every value.
-        echo $page;
+        // The same as sendable_page(), written out so the escaping is visible here.
+        echo '<!DOCTYPE html>', wp_kses(self::page_body($page), self::challenge_page_html());
 
         $this->terminate();
+    }
+
+    /**
+     * The challenge page as it may go out.
+     *
+     * The page is built by this plugin's own partial, which escapes every
+     * value it prints; it still goes through wp_kses() with a list of exactly
+     * the elements that partial uses, so nothing else can reach the browser
+     * of a challenged visitor — no inline code, no frame, no image from
+     * another address. The own page passes unchanged.
+     *
+     * @param string $page The page SilentShield_Challenge::render() printed.
+     * @return string The document to send.
+     */
+    public static function sendable_page(string $page): string
+    {
+        return '<!DOCTYPE html>' . wp_kses(self::page_body($page), self::challenge_page_html());
+    }
+
+    /**
+     * The page without its doctype and without elements whose content is code.
+     *
+     * @param string $page The rendered page.
+     * @return string What wp_kses() is given.
+     */
+    private static function page_body(string $page): string
+    {
+        $body = (string) preg_replace('/^\s*<!DOCTYPE[^>]*>/i', '', $page);
+        // wp_kses() drops a disallowed tag but keeps what is between its
+        // tags; for these elements that is code, not text for the page. A
+        // script with a src stays (the page's own); one with inline code goes.
+        $body = (string) preg_replace('/<(iframe|object|embed|template|svg|math)\b[^>]*>.*?<\/\1\s*>/is', '', $body);
+
+        return (string) preg_replace('/<script\b(?![^>]*\bsrc=)[^>]*>.*?<\/script\s*>/is', '', $body);
+    }
+
+    /**
+     * The elements the SilentShield challenge page is made of.
+     *
+     * @return array<string,array<string,bool>> wp_kses() allowed list.
+     */
+    private static function challenge_page_html(): array
+    {
+        return [
+            'html'     => ['lang' => true],
+            'head'     => [],
+            'meta'     => ['charset' => true, 'name' => true, 'content' => true],
+            'title'    => [],
+            'style'    => ['id' => true, 'type' => true, 'media' => true],
+            'body'     => [],
+            'main'     => ['class' => true],
+            'div'      => ['class' => true],
+            'h1'       => [],
+            'p'        => ['class' => true, 'id' => true, 'role' => true, 'aria-live' => true, 'data-done' => true],
+            'form'     => ['id' => true, 'method' => true, 'action' => true],
+            'input'    => ['type' => true, 'name' => true, 'value' => true],
+            'noscript' => [],
+            'code'     => [],
+            'br'       => [],
+            'a'        => ['href' => true, 'rel' => true],
+            'script'   => ['src' => true, 'id' => true, 'type' => true],
+        ];
     }
 
     /**

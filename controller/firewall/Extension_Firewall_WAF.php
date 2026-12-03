@@ -14,6 +14,7 @@ use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
 use Forge12\Security\Core\BotVerification;
 use Forge12\Security\Core\Challenge_Flow;
+use Forge12\Security\Core\Challenge_Gate;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\ServiceAllowlist;
 use Forge12\Security\Core\TrustedIPs;
@@ -47,6 +48,19 @@ class Extension_Firewall_WAF extends BaseControllerComponent
     private const MAX_JSON_BODY = 1048576;
 
     /**
+     * Marks a firewall exception that existed before 3.11.5.
+     *
+     * Until then every exception pattern was compared with path and query.
+     * The upgrade sets this on every entry whose pattern names a parameter
+     * ('=' or '&'), so such an exception keeps holding; path patterns and
+     * entries written since do not carry it.
+     * forge12-security.php writes the same name, before this class is loaded.
+     *
+     * @since 3.11.5
+     */
+    public const WHITELIST_LEGACY_KEY = 'legacy_full_uri';
+
+    /**
      * Memoized raw request body, so several rules cost one read.
      *
      * @var string|null
@@ -65,6 +79,24 @@ class Extension_Firewall_WAF extends BaseControllerComponent
      * @since 3.5.6
      */
     private const MAX_DECODE_PASSES = 4;
+
+    /**
+     * Different networks a learned match must have come from before it can
+     * become an exception.
+     *
+     * @since 3.11.5
+     */
+    public const LEARNING_MIN_SOURCES = 3;
+
+    /**
+     * Rule categories whose matches never become exceptions in bulk.
+     *
+     * @since 3.11.5
+     */
+    public const LEARNING_NEVER_BULK = ['sqli', 'rce', 'xss'];
+
+    /** Candidates the last exception run left out, for the screen. */
+    private int $learning_skipped = 0;
 
     /**
      * Decoded form of each target, built once per request.
@@ -181,15 +213,25 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                     $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
                     $flow       = null !== $anonymizer
                         ? Challenge_Flow::run($anonymizer->get_client_ip(), RequestInput::user_agent(), [
+                            'trigger'   => Challenge_Gate::TRIGGER_HONEYPOT,
                             'terminate' => function (): void {
                                 $this->terminate();
                             },
                         ])
                         : null;
 
-                    if (null !== $flow && Challenge_Flow::NOT_APPLICABLE !== $flow['state']) {
-                        // Challenged, or let through by an exception or a pass: either way this is not a refusal.
+                    if (null !== $flow && Challenge_Flow::ENDED === $flow['state']) {
+                        // A page was sent and the request is over.
                         return;
+                    }
+
+                    if (null !== $flow && Challenge_Flow::CONTINUE === $flow['state']) {
+                        // Let through by a pass, an exception or a signed-in
+                        // user — through the challenge, not past the firewall.
+                        // Returning here used to skip every signature and the
+                        // upload check, and a pass is easy to come by: a decoy
+                        // path with a payload behind it walked straight through.
+                        break;
                     }
 
                     status_header(403);
@@ -207,6 +249,13 @@ class Extension_Firewall_WAF extends BaseControllerComponent
         }
 
         $learning = $this->is_learning_mode();
+
+        // Exceptions name a path, so they are compared with the path: against
+        // the whole URI an exception learned for `#^/x$#` never held for
+        // `/x?f=…`, which is where every learned match sits. Decoded once and
+        // lossless, so `/caf%C3%A9` and `/café` are one path, and the same
+        // value is what learning mode records.
+        $request_path = RequestInput::path();
 
         $request_url = isset($_SERVER['REQUEST_URI'])
             ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI']))
@@ -243,7 +292,7 @@ class Extension_Firewall_WAF extends BaseControllerComponent
             }
 
             // Check whitelist before scoring
-            if ($this->is_whitelisted($request_url, $target, $rule_id)) {
+            if ($this->is_whitelisted($request_path, $target, $rule_id, $request_url)) {
                 continue;
             }
 
@@ -295,7 +344,7 @@ class Extension_Firewall_WAF extends BaseControllerComponent
 
             if ($match) {
                 $category = $rule->get_property_value('category') ?: 'general';
-                $scores[$category] = ($scores[$category] ?? 0) + (int) $rule->get_property_value('score');
+                $scores[$category] = ($scores[$category] ?? 0) + self::blocking_score($rule);
                 $matched_rules[] = $rule;
                 $rule_model->increment_hit_count($rule_id);
             }
@@ -312,7 +361,8 @@ class Extension_Firewall_WAF extends BaseControllerComponent
         // Learning mode: log all matched rules without blocking
         if ($learning && !empty($matched_rules)) {
             $learning_model = new Model_WAFLearningEntry($app);
-            $learning_path  = strtok($request_url, '?') ?: '/';
+            $learning_path  = '' !== $request_path ? $request_path : '/';
+            $learning_from  = $this->learning_source();
             foreach ($matched_rules as $rule) {
                 $pattern = $rule->get_property_value('pattern');
                 $target = $rule->get_property_value('target');
@@ -328,7 +378,8 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                     $target,
                     $sample,
                     (int) $rule->get_id(),
-                    self::sanitize_sample($learning_path, 255)
+                    self::sanitize_sample($learning_path, 255),
+                    $learning_from
                 );
             }
             return;
@@ -368,25 +419,80 @@ class Extension_Firewall_WAF extends BaseControllerComponent
         // File upload inspection
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         if (!empty($_FILES)) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing
-            foreach ($_FILES as $file) {
+            foreach ($this->uploaded_names() as $raw_name) {
                 // Not sanitize_file_name(): it would rewrite "shell.php.jpg"
-                // into something these two patterns no longer recognise, and
-                // the point is to see what was actually sent.
-                $raw_name = implode(',', array_map([RequestInput::class, 'for_matching'], (array) ($file['name'] ?? [])));
+                // into something these patterns no longer recognise, and the
+                // point is to see what was actually sent.
+                //
+                // One name at a time. The names of a multi-file field used to
+                // be joined with commas and matched as one string, and a
+                // nested field (f[a][b]) produced no name at all.
                 $filename = self::sanitize_sample($raw_name, 255);
-                // Check for dangerous extensions
-                if (preg_match('/\.(php[0-9]?|phtml|pht|phps|cgi|pl|py|sh|bash|exe|bat|cmd)$/i', $raw_name)) {
+                // Dangerous extensions. .phar runs as PHP under the Apache
+                // configuration Debian and Ubuntu ship; .htaccess and
+                // .user.ini switch PHP on, or prepend a file to every request,
+                // for the directory they land in.
+                if (preg_match('/\.(php[0-9]?|phtml|pht|phps|phar|cgi|pl|py|sh|bash|exe|bat|cmd|htaccess)$|(?:^|[\/\\\\.])(?:user|php)\.ini$/i', $raw_name)) {
                     $this->block_request('Dangerous file upload: ' . $filename);
                     return;
                 }
                 // Double extension attack
-                if (preg_match('/\.(php|phtml|pht)[^.]*\./i', $raw_name)) {
+                if (preg_match('/\.(php|phtml|pht)[^.]*\.|\.phar\./i', $raw_name)) {
                     $this->block_request('Double extension upload: ' . $filename);
                     return;
                 }
             }
         }
+    }
+
+    /**
+     * Every uploaded file name, however deeply its field is nested.
+     *
+     * PHP files the names of `f[a][b]` under `$_FILES['f']['name']['a']['b']`;
+     * reading only one level deep handed an array to the matcher, which turned
+     * it into an empty string.
+     *
+     * @return array<int, string> Names, prepared for matching.
+     * @since  3.11.5
+     */
+    private function uploaded_names(): array
+    {
+        $names = [];
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        foreach ($_FILES as $file) {
+            $names = array_merge($names, self::flatten_names(is_array($file) ? ($file['name'] ?? []) : [], 0));
+        }
+
+        return $names;
+    }
+
+    /**
+     * The scalar leaves of one `name` entry of $_FILES.
+     *
+     * @param mixed $name  A name or a nested array of names.
+     * @param int   $depth Recursion guard.
+     * @return array<int, string>
+     * @since  3.11.5
+     */
+    private static function flatten_names($name, int $depth): array
+    {
+        if (is_array($name)) {
+            if ($depth > 8) {
+                return [];
+            }
+
+            $names = [];
+            foreach ($name as $inner) {
+                $names = array_merge($names, self::flatten_names($inner, $depth + 1));
+            }
+
+            return $names;
+        }
+
+        $value = RequestInput::for_matching($name);
+
+        return '' === $value ? [] : [$value];
     }
 
     /**
@@ -533,6 +639,32 @@ class Extension_Firewall_WAF extends BaseControllerComponent
         }
 
         return (int) ($settings['waf_score_threshold_' . $category] ?? 100);
+    }
+
+    /**
+     * What a matching rule adds to its category on the way to a block.
+     *
+     * A rule set to "Log" adds nothing: it is counted, logged and shown as a
+     * match, and never brings a request closer to a block. Decided here, from
+     * the action, rather than by rewriting the score when the action changes,
+     * because the score reaches the table by more ways than one: the edit
+     * dialog sends the action without it, creating a rule gives it 100 by
+     * default, and an add-on's remote control writes only what it is sent.
+     * Until this was read here, every one of those left a "Log" rule blocking
+     * with its full weight. Pro's loader already blocks only on "block".
+     *
+     * Every shipped rule is "block", so none of them changes.
+     *
+     * @param Model_FirewallRule $rule A matching rule.
+     * @return int
+     */
+    public static function blocking_score(Model_FirewallRule $rule): int
+    {
+        if ('log' === $rule->get_property_value('action')) {
+            return 0;
+        }
+
+        return (int) $rule->get_property_value('score');
     }
 
     /**
@@ -835,14 +967,14 @@ class Extension_Firewall_WAF extends BaseControllerComponent
             'learning_mode_ended',
             sprintf(
                 /* translators: %d: number of days learning mode ran for */
-                __('WAF learning mode ended after %d day(s); the firewall is blocking again.', 'forge12-security'),
+                _n('WAF learning mode ended after %d day; the firewall is blocking again.', 'WAF learning mode ended after %d days; the firewall is blocking again.', (int) $duration, 'forge12-security'),
                 $duration
             ),
             'info',
             [
                 'duration_days' => $duration,
                 'started_at'    => $started,
-                LogText::KEY     => LogText::of('WAF learning mode ended after %d day(s); the firewall is blocking again.', [$duration]),
+                LogText::KEY     => LogText::plural('WAF learning mode ended after %d day; the firewall is blocking again.', 'WAF learning mode ended after %d days; the firewall is blocking again.', (int) $duration, [$duration]),
             ]
         );
 
@@ -855,13 +987,21 @@ class Extension_Firewall_WAF extends BaseControllerComponent
      * Whitelist entries are stored in the `f12sec_waf_whitelist` option as a JSON array.
      * Each entry contains a `url_pattern`, `param` (target), and `rule_ids` array.
      *
-     * @param string $url     The current request URL.
+     * @param string $url     The request path, without query (RequestInput::path()).
+     *                        Until 3.11.5 the whole URI, so an exception anchored
+     *                        at the end of its path never held with a query.
      * @param string $param   The target parameter (e.g. request_uri, query_string).
      * @param int    $rule_id The rule ID to check against the whitelist.
+     * @param string $full    Path and query as before 3.11.5. A pattern that
+     *                        contains a '?' was written against that and is
+     *                        still compared with it, and so is every entry
+     *                        that carries WHITELIST_LEGACY_KEY; '' falls back
+     *                        to $url.
      * @return bool True if the rule is whitelisted for this URL and parameter.
      * @since 3.0.0
+     * @since 3.11.5 $full.
      */
-    public function is_whitelisted(string $url, string $param, int $rule_id): bool
+    public function is_whitelisted(string $url, string $param, int $rule_id, string $full = ''): bool
     {
         $whitelist = get_option('f12sec_waf_whitelist', []);
 
@@ -874,8 +1014,20 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                 continue;
             }
 
-            // Check if the URL matches the pattern
-            if (@preg_match($entry['url_pattern'], $url) !== 1) {
+            // A pattern naming a query was written against path and query
+            // and keeps that meaning; every other one is matched to the path.
+            // An entry from before 3.11.5 (marked on the upgrade) was written
+            // when every pattern saw path and query, and holds for either.
+            $pattern = (string) $entry['url_pattern'];
+
+            if ('' !== $full && str_contains($pattern, '?')) {
+                $matched = @preg_match($pattern, $full) === 1;
+            } else {
+                $matched = @preg_match($pattern, $url) === 1
+                    || ('' !== $full && !empty($entry[self::WHITELIST_LEGACY_KEY]) && @preg_match($pattern, $full) === 1);
+            }
+
+            if (!$matched) {
                 continue;
             }
 
@@ -927,12 +1079,19 @@ class Extension_Firewall_WAF extends BaseControllerComponent
      * Nothing wider: an exception that covers a whole site or every rule is
      * indistinguishable from switching the firewall off.
      *
+     * Since 3.11.5 a match also has to have come from LEARNING_MIN_SOURCES
+     * different networks, and matches of an injection, code execution or
+     * script rule are left to be excepted by hand. How many were left out,
+     * {@see self::get_learning_skipped()} says.
+     *
      * @param int $min_seen How often a match must have been recorded.
      * @return int The number of exceptions added.
      * @since 3.5.0
      */
     public function generate_whitelist_rules(int $min_seen = 3): int
     {
+        $this->learning_skipped = 0;
+
         $app      = Forge12_Security::getInstance();
         $model    = new Model_WAFLearningEntry($app);
         $patterns = $model->get_frequent_patterns(max(1, $min_seen));
@@ -956,7 +1115,12 @@ class Extension_Firewall_WAF extends BaseControllerComponent
             }
         }
 
-        $added = 0;
+        $added   = 0;
+        $skipped = 0;
+
+        // Categories of the rules, by id, looked up once each.
+        $rule_model = new Model_FirewallRule($app);
+        $categories = [];
 
         foreach ($patterns as $entry) {
             $rule_id = (int) $entry->get_property_value('rule_id');
@@ -965,14 +1129,36 @@ class Extension_Firewall_WAF extends BaseControllerComponent
 
             // Entries recorded before 3.5.0 carry neither. They cannot be
             // turned into an exception, because an exception without a rule id
-            // would apply to everything.
-            if ($rule_id <= 0 || '' === $target) {
+            // would apply to everything. Nor can one without a path: it used
+            // to become '#.*#', the rule switched off for the whole site.
+            if ($rule_id <= 0 || '' === $target || '' === $path) {
                 continue;
             }
 
-            $url_pattern = '' === $path
-                ? '#.*#'
-                : '#^' . preg_quote($path, '#') . '$#';
+            // Repetition is not agreement. Until 3.11.5 the count was of
+            // requests, so one visitor sending the same attack three times
+            // during the learning window wrote a permanent exception for it.
+            // What counts now is how many different networks sent it; an entry
+            // recorded before the sources were kept has none and stays out.
+            if ($entry->source_count() < self::LEARNING_MIN_SOURCES) {
+                $skipped++;
+                continue;
+            }
+
+            // An exception for an injection, code execution or script
+            // signature is a decision about one rule on one page, made by a
+            // person who has looked at it — never part of a batch.
+            if (!array_key_exists($rule_id, $categories)) {
+                $rule = $rule_model->get_by_id($rule_id);
+                $categories[$rule_id] = null !== $rule ? (string) $rule->get_property_value('category') : '';
+            }
+
+            if (in_array($categories[$rule_id], self::LEARNING_NEVER_BULK, true)) {
+                $skipped++;
+                continue;
+            }
+
+            $url_pattern = '#^' . preg_quote($path, '#') . '$#';
 
             $key = $url_pattern . '|' . $target . '|' . $rule_id;
             if (isset($known[$key])) {
@@ -1010,6 +1196,7 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                 'info',
                 [
                     'added'    => $added,
+                    'skipped'  => $skipped,
                     'min_seen' => $min_seen,
                     LogText::KEY => LogText::of(
                         '%d firewall exceptions created from learning mode data.',
@@ -1019,7 +1206,52 @@ class Extension_Firewall_WAF extends BaseControllerComponent
             );
         }
 
+        $this->learning_skipped = $skipped;
+
         return $added;
+    }
+
+    /**
+     * How many candidates the last generate_whitelist_rules() call left out.
+     *
+     * Left out because too few networks sent them, or because their rule is
+     * one whose exceptions are only ever made by hand. The screen says so
+     * rather than reporting "0 created" as if there had been nothing.
+     *
+     * @return int
+     * @since  3.11.5
+     */
+    public function get_learning_skipped(): int
+    {
+        return $this->learning_skipped;
+    }
+
+    /**
+     * Tag of the network the current request came from, for learning mode.
+     *
+     * The address is anonymised first (the /24 of IPv4, the /64 of IPv6), then
+     * hashed with the site's key and cut to eight hex digits. That tells
+     * networks apart and names none of them.
+     *
+     * @return string Eight hex digits, or '' when the address is unknown.
+     * @since  3.11.5
+     */
+    private function learning_source(): string
+    {
+        $gdpr       = Forge12_Security::getInstance()->get_controller(ControllerGDPR::class);
+        $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
+
+        if (null === $anonymizer) {
+            return '';
+        }
+
+        $ip = (string) $anonymizer->get_client_ip();
+
+        if ('' === $ip || '0.0.0.0' === $ip) {
+            return '';
+        }
+
+        return substr((string) $anonymizer->hash_ip(wp_privacy_anonymize_ip($ip)), 0, 8);
     }
 
     /**
@@ -1160,10 +1392,164 @@ class Extension_Firewall_WAF extends BaseControllerComponent
     private function decoded_request_data(string $target, string $raw): string
     {
         if (!array_key_exists($target, $this->decoded_cache)) {
-            $this->decoded_cache[$target] = self::decode_repeatedly($raw);
+            $decoded = self::decode_repeatedly($raw);
+            $parsed  = self::parsed_request_data($target, $raw);
+
+            // Appended, not substituted: the percent-decoded form keeps the
+            // findings it always had, the parsed form adds what only exists
+            // once the request is read the way the application reads it.
+            // Joined with the target's own separator so a pattern bounded by
+            // it cannot run from the end of one form into the other.
+            if ('' !== $parsed && $parsed !== $decoded) {
+                $decoded .= ('query_string' === $target ? '&' : ",\n") . $parsed;
+            }
+
+            $this->decoded_cache[$target] = $decoded;
         }
 
         return $this->decoded_cache[$target];
+    }
+
+    /**
+     * The target as the application parses it, where that differs from the text.
+     *
+     * Two places where the text a rule reads and the value WordPress acts on
+     * part ways:
+     *
+     * - A JSON body. Any character of a key or a value may be written as a
+     *   unicode escape (backslash, u, four hex digits); json_decode() and the
+     *   REST API read the character, a pattern over the raw text reads six
+     *   other ones. Decoded and written out again without escapes.
+     * - A query string. PHP rewrites a dot, a space and an opening bracket in a
+     *   parameter name to an underscore, so `author._not_in[]` arrives in
+     *   WordPress as `author__not_in`. Parsed the way PHP parses it and written
+     *   out again as `name[key]=value`, unencoded.
+     *
+     * @param string $target The target name.
+     * @param string $raw    The raw value of that target.
+     * @return string The parsed form, or '' when there is none to add.
+     * @since  3.11.5
+     */
+    private static function parsed_request_data(string $target, string $raw): string
+    {
+        if ('json_body' === $target) {
+            $data = json_decode($raw, true, 64);
+
+            return is_array($data) ? self::canonical_json($data) : '';
+        }
+
+        if ('query_string' === $target) {
+            $params = [];
+            wp_parse_str($raw, $params);
+
+            return is_array($params) && [] !== $params
+                ? implode('&', self::canonical_pairs($params))
+                : '';
+        }
+
+        return '';
+    }
+
+    /**
+     * Data as JSON with nothing escaped that does not have to be.
+     *
+     * @param array<mixed> $data Decoded or parsed request data.
+     * @return string
+     * @since  3.11.5
+     */
+    private static function canonical_json(array $data): string
+    {
+        $json = wp_json_encode(
+            $data,
+            JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR,
+            64
+        );
+
+        return is_string($json) ? substr($json, 0, self::MAX_JSON_BODY) : '';
+    }
+
+    /**
+     * The same nested array with every key and scalar value passed through $clean.
+     *
+     * The structure is what a json_body rule needs, so unlike
+     * {@see self::flatten_request_array()} nothing is flattened.
+     *
+     * No more than MAX_JSON_BODY bytes of keys and values are taken, in the
+     * order they were posted, and cut before they are cleaned: the JSON made
+     * from the tree is cut there anyway, and cleaning and encoding a large
+     * form in full would cost every such request for nothing a rule sees.
+     *
+     * @param array<mixed>            $data   Request data, usually $_POST.
+     * @param callable(mixed): string $clean  The sanitiser for one key or value.
+     * @param int                     $depth  Recursion guard.
+     * @param int|null                $budget Bytes still to take; MAX_JSON_BODY when null.
+     * @return array<mixed>
+     * @since  3.11.5
+     */
+    private static function matching_tree(array $data, callable $clean, int $depth = 0, ?int &$budget = null): array
+    {
+        $budget ??= self::MAX_JSON_BODY;
+
+        if ($depth > 8) {
+            return [];
+        }
+
+        $tree = [];
+
+        foreach ($data as $key => $value) {
+            if ($budget <= 0) {
+                break;
+            }
+
+            if (!is_int($key)) {
+                $key     = substr((string) $key, 0, $budget);
+                $budget -= strlen($key);
+                $key     = $clean($key);
+            }
+
+            if (is_array($value)) {
+                $tree[$key] = self::matching_tree($value, $clean, $depth + 1, $budget);
+            } elseif (is_scalar($value) || null === $value) {
+                $value       = substr((string) $value, 0, max(0, $budget));
+                $budget     -= strlen($value);
+                $tree[$key]  = $clean($value);
+            }
+        }
+
+        return $tree;
+    }
+
+    /**
+     * Parsed parameters as `name[key]=value`, one entry per scalar value.
+     *
+     * @param array<mixed> $params Parsed parameters.
+     * @param string       $prefix Name of the enclosing parameter.
+     * @param int          $depth  Recursion guard.
+     * @return array<int, string>
+     * @since  3.11.5
+     */
+    private static function canonical_pairs(array $params, string $prefix = '', int $depth = 0): array
+    {
+        if ($depth > 8) {
+            return [];
+        }
+
+        $pairs = [];
+
+        foreach ($params as $key => $value) {
+            $name = '' === $prefix ? (string) $key : $prefix . '[' . $key . ']';
+
+            if (is_array($value)) {
+                $pairs = array_merge($pairs, self::canonical_pairs($value, $name, $depth + 1));
+                continue;
+            }
+
+            if (is_scalar($value) || null === $value) {
+                $pairs[] = $name . '=' . (string) $value;
+            }
+        }
+
+        return $pairs;
     }
 
     /**
@@ -1275,7 +1661,18 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                     : '';
 
             case 'json_body':
-                return $this->get_json_body();
+                // The body as JSON, whichever way it was sent. The REST API
+                // takes body parameters from a form as readily as from JSON,
+                // so `requests[0][path]=/batch/v1` posted as a form is the
+                // same call as the JSON a json_body rule is written against.
+                // Until 3.11.5 such a rule never saw a form body at all.
+                $json = $this->get_json_body();
+                if ('' !== $json) {
+                    return $json;
+                }
+
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing
+                return !empty($_POST) ? self::canonical_json(self::matching_tree((array) $_POST, static fn ($value): string => RequestInput::for_matching($value))) : '';
 
             case 'user_agent':
                 return RequestInput::user_agent();
@@ -1301,14 +1698,7 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                 if (empty($_FILES)) {
                     return '';
                 }
-                $filenames = [];
-                // phpcs:ignore WordPress.Security.NonceVerification.Missing
-                foreach ($_FILES as $file) {
-                    foreach ((array) ($file['name'] ?? []) as $name) {
-                        $filenames[] = RequestInput::for_matching($name);
-                    }
-                }
-                return implode(' ', $filenames);
+                return implode(' ', $this->uploaded_names());
 
             case 'all':
             default:
@@ -1342,12 +1732,7 @@ class Extension_Firewall_WAF extends BaseControllerComponent
                 // File names
                 // phpcs:ignore WordPress.Security.NonceVerification.Missing
                 if (!empty($_FILES)) {
-                    // phpcs:ignore WordPress.Security.NonceVerification.Missing
-                    foreach ($_FILES as $file) {
-                        foreach ((array) ($file['name'] ?? []) as $name) {
-                            $parts[] = RequestInput::for_matching($name);
-                        }
-                    }
+                    $parts = array_merge($parts, $this->uploaded_names());
                 }
 
                 return implode(' ', array_filter($parts, 'strlen'));

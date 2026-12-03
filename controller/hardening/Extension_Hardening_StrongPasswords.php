@@ -121,7 +121,7 @@ class Extension_Hardening_StrongPasswords extends BaseControllerComponent
             $errors->add(
                 'f12sec_password_length',
                 /* translators: %d: minimum password length */
-                sprintf(__('Password must be at least %d characters long.', 'forge12-security'), $min_length)
+                sprintf(_n('Password must be at least %d character long.', 'Password must be at least %d characters long.', (int) $min_length, 'forge12-security'), $min_length)
             );
         }
 

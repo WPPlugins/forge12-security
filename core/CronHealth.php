@@ -622,7 +622,7 @@ class CronHealth
                 $report['healthy']  = false;
                 $report['summary']  = sprintf(
                     /* translators: 1: number of broken entries, 2: hook name of the first one */
-                    __('WP-Cron cannot get past %1$d broken entries in its schedule, the first being "%2$s": a run that reaches one ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only these entries; WordPress creates its own events again by itself.', 'forge12-security'),
+                    _n('WP-Cron cannot get past %1$d broken entry in its schedule, "%2$s": a run that reaches it ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only this entry; WordPress creates its own events again by itself.', 'WP-Cron cannot get past %1$d broken entries in its schedule, the first being "%2$s": a run that reaches one ends with a fatal PHP error, so nothing behind it ever runs. Repairing removes only these entries; WordPress creates its own events again by itself.', $broken, 'forge12-security'),
                     $broken,
                     $first
                 );
@@ -632,7 +632,7 @@ class CronHealth
                 'severity' => 'warning',
                 'message'  => sprintf(
                     /* translators: %d: number of broken entries */
-                    __('%d entries in the WP-Cron schedule cannot be run and will end any run that reaches them. They can be removed from the cron notice or the diagnostics.', 'forge12-security'),
+                    _n('%d entry in the WP-Cron schedule cannot be run and will end any run that reaches it. It can be removed from the cron notice or the diagnostics.', '%d entries in the WP-Cron schedule cannot be run and will end any run that reaches them. They can be removed from the cron notice or the diagnostics.', $broken, 'forge12-security'),
                     $broken
                 ),
             ];

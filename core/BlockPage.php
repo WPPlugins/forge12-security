@@ -58,25 +58,11 @@ final class BlockPage
             header('Content-Type: text/html; charset=' . get_bloginfo('charset'));
         }
 
-        $document = self::document($status, $heading, $intro, $reason, $unblock);
-
-        /**
-         * Filters the finished block page before it is sent.
-         *
-         * The whole document, ready to go out. Replacing it replaces the page —
-         * which is what an add-on wanting the operator's own branding here has
-         * to be able to do without a second copy of this class.
-         *
-         * @param string $document The complete HTML document.
-         * @param int    $status   The HTTP status code being sent.
-         * @param string $reason   Why the request was refused, unescaped.
-         * @since 3.4.7
-         */
-        $document = (string) apply_filters('forge12_security/firewall/block_page', $document, $status, $reason);
+        $document = self::finalize(self::document($status, $heading, $intro, $reason, $unblock), $status, $reason);
 
         $handler = static function () use ($document): callable {
             return static function ($message, $title, $args) use ($document): void {
-                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- composed by self::document(), every inserted value escaped there.
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- self::finalize(): either self::document(), every inserted value escaped there, or a filtered replacement that went through wp_kses() with BlockPage::allowed_html().
                 echo $document;
 
                 // Core's own handlers check this before ending the request, and
@@ -109,6 +95,99 @@ final class BlockPage
             // hijack every wp_die() for the rest of the run.
             remove_filter('wp_die_handler', $handler, 5);
         }
+    }
+
+    /**
+     * Run the block page filter and make whatever comes back safe to send.
+     *
+     * The document this class builds escapes every value it inserts and goes
+     * out as it is. A replacement from the filter is someone else's HTML: it
+     * goes through wp_kses() with allowed_html(), which keeps a styled page of
+     * text and links and drops scripts, frames, forms and anything that would
+     * load from another address (images, stylesheets, fonts) — a refused
+     * visitor's browser must not be sent to a third party.
+     *
+     * @param string $document The document from self::document().
+     * @param int    $status   The HTTP status code being sent.
+     * @param string $reason   Why the request was refused, unescaped.
+     * @return string The document to send.
+     */
+    public static function finalize(string $document, int $status, string $reason): string
+    {
+        /**
+         * Filters the finished block page before it is sent.
+         *
+         * The whole document, ready to go out. Replacing it replaces the page —
+         * which is what an add-on wanting the operator's own branding here has
+         * to be able to do without a second copy of this class. A replacement
+         * is filtered through wp_kses() (see BlockPage::allowed_html()).
+         *
+         * @param string $document The complete HTML document.
+         * @param int    $status   The HTTP status code being sent.
+         * @param string $reason   Why the request was refused, unescaped.
+         * @since 3.4.7
+         */
+        $filtered = (string) apply_filters('forge12_security/firewall/block_page', $document, $status, $reason);
+
+        if ($filtered === $document) {
+            return $document;
+        }
+
+        $body = (string) preg_replace('/^\s*<!DOCTYPE[^>]*>/i', '', $filtered);
+        // wp_kses() drops a disallowed tag but keeps what is between its
+        // tags; for these elements that is code, not text for the page.
+        $body = (string) preg_replace('/<(script|iframe|object|embed|noscript|template|svg|math)\b[^>]*>.*?<\/\1\s*>/is', '', $body);
+        $safe = wp_kses($body, self::allowed_html());
+
+        // A stylesheet may load from elsewhere too: @import and url() go.
+        $safe = (string) preg_replace_callback(
+            '/(<style\b[^>]*>)(.*?)(<\/style>)/is',
+            static function (array $m): string {
+                $css = (string) preg_replace('/@import\b[^;]*;?/i', '', $m[2]);
+                $css = (string) preg_replace('/url\s*\([^)]*\)/i', 'none', $css);
+                return $m[1] . $css . $m[3];
+            },
+            $safe
+        );
+
+        return '<!DOCTYPE html>' . $safe;
+    }
+
+    /**
+     * What a replaced block page may contain.
+     *
+     * @return array<string,array<string,bool>> wp_kses() allowed list.
+     */
+    public static function allowed_html(): array
+    {
+        $common = ['class' => true, 'id' => true, 'lang' => true, 'dir' => true, 'aria-hidden' => true, 'role' => true];
+
+        return [
+            'html'   => ['lang' => true, 'dir' => true],
+            'head'   => [],
+            'meta'   => ['charset' => true, 'name' => true, 'content' => true],
+            'title'  => [],
+            'style'  => [],
+            'body'   => $common,
+            'main'   => $common,
+            'header' => $common,
+            'footer' => $common,
+            'section' => $common,
+            'div'    => $common,
+            'span'   => $common,
+            'h1'     => $common,
+            'h2'     => $common,
+            'h3'     => $common,
+            'p'      => $common,
+            'strong' => [],
+            'em'     => [],
+            'code'   => $common,
+            'br'     => [],
+            'ul'     => $common,
+            'ol'     => $common,
+            'li'     => $common,
+            'a'      => ['href' => true, 'rel' => true, 'class' => true, 'target' => true],
+        ];
     }
 
     /**
@@ -149,7 +228,7 @@ final class BlockPage
             . self::stylesheet()
             . '</head>'
             . '<body>'
-            . '<div class="container">'
+            . '<main class="container">'
             . '<div class="icon" aria-hidden="true">&#128737;</div>'
             . '<h1>' . esc_html($heading) . '</h1>'
             . '<p>' . esc_html($intro) . '</p>';
@@ -174,7 +253,7 @@ final class BlockPage
             )) . '</div>';
         }
 
-        return $html . '</div></body></html>';
+        return $html . '</main></body></html>';
     }
 
     /**
@@ -252,11 +331,12 @@ final class BlockPage
             . '.icon{font-size:48px;margin-bottom:16px;line-height:1}'
             . 'h1{color:#1d2327;font-size:24px;margin-bottom:8px}'
             . 'p{color:#646970;font-size:15px;line-height:1.5;margin-bottom:16px}'
-            . '.reason{background:#fef2f2;color:#d63638;padding:12px 16px;border-radius:8px;font-size:14px}'
+            . '.reason{background:#fef2f2;color:#b32d2e;padding:12px 16px;border-radius:8px;font-size:14px;overflow-wrap:anywhere}'
             . '.unblock{margin-top:20px;padding-top:16px;border-top:1px solid #dcdcde}'
             . '.unblock code{display:inline-block;max-width:100%;overflow-wrap:anywhere;background:#f6f7f7;padding:8px 12px;border-radius:6px;font-size:12px;color:#1d2327}'
             . '.unblock a{color:#2271b1}'
-            . '.footer{margin-top:24px;font-size:12px;color:#a7aaad}'
+            . '.footer{margin-top:24px;font-size:13px;color:#646970}'
+            . '@media (max-width:480px){body{padding:12px}.container{padding:24px}}'
             . '@media (prefers-color-scheme:dark){'
             . 'body{background:#1d2327;color:#f0f0f1}'
             . '.container{background:#2c3338;box-shadow:none}'
@@ -266,6 +346,7 @@ final class BlockPage
             . '.unblock{border-top-color:#50575e}'
             . '.unblock code{background:#1d2327;color:#f0f0f1}'
             . '.unblock a{color:#72aee6}'
+            . '.footer{color:#c3c4c7}'
             . '}';
     }
 }

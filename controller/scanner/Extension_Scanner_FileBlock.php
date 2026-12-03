@@ -17,6 +17,7 @@ use Forge12\Security\Core\KnownBadFiles;
 use Forge12\Security\Core\ReportLevel;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\PathMap;
+use Forge12\Security\Core\RequestInput;
 use Forge12\Security\Core\ScanExclusions;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_FileChecksum;
@@ -80,6 +81,39 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
     private const WATCH_TIME_LIMIT = 4;
 
     /** Entry points WordPress is reached through; never blocked, whatever a scan says. */
+    /** Where a block comes from when the plugin set it itself; only these go with their finding. */
+    private const AUTOMATIC_SOURCES = ['scan', 'watch'];
+
+    /**
+     * How many provider-named root files one hourly look reads (F12S-31).
+     *
+     * The name pattern does not limit how many such files there can be; every
+     * one beyond this is judged like any other script in the root, never
+     * passed as medium unread.
+     */
+    private const MAX_PROVIDER_INSPECTIONS = 5;
+
+    /** Finding statuses that still stand behind a block. */
+    private const OPEN_FINDING_STATUSES = ['suspicious', 'added', 'modified'];
+
+    /**
+     * Severities a scan finding is only reported with, never listed for (F12S-112).
+     *
+     * Named the other way round on purpose: a finding without a severity, or
+     * with one this list does not know, is still blocked (fail closed).
+     */
+    private const REPORT_ONLY_SEVERITIES = ['medium', 'low', 'info'];
+
+    /**
+     * Categories whose findings are blocked whatever their severity.
+     *
+     * A medium rule of one of these kinds describes what a shell, a miner or
+     * hidden code does, not a page that merely links somewhere it should not.
+     * Compared without case and without separators, so "Crypto-Miner" from an
+     * older set and "Cryptominer" are the same category.
+     */
+    private const BLOCK_ALWAYS_CATEGORIES = ['webshell', 'backdoor', 'obfuscation', 'cryptominer', 'fileoperation', 'uploader', 'dropper'];
+
     private const NEVER_BLOCK = [
         'index.php', 'wp-login.php', 'wp-cron.php', 'wp-comments-post.php', 'wp-signup.php',
         'wp-activate.php', 'wp-trackback.php', 'wp-links-opml.php', 'wp-mail.php', 'xmlrpc.php',
@@ -325,6 +359,18 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         return ltrim(str_replace('\\', '/', $relative), '/');
     }
 
+    /**
+     * A finding's category in the form BLOCK_ALWAYS_CATEGORIES is written in.
+     *
+     * @param string $category The stored matched_category.
+     * @return string Lower case, letters and digits only.
+     * @since  3.11.5
+     */
+    private static function category_key(string $category): string
+    {
+        return (string) preg_replace('/[^a-z0-9]/', '', strtolower($category));
+    }
+
     private function never_block(string $relative): bool
     {
         return in_array($relative, self::NEVER_BLOCK, true);
@@ -344,22 +390,40 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
             return;
         }
 
-        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Sanitized on the next line.
-        $script = isset($_SERVER['SCRIPT_FILENAME']) ? wp_normalize_path(sanitize_text_field(wp_unslash($_SERVER['SCRIPT_FILENAME']))) : '';
+        // Read without a text sanitiser, which renamed the file it was asked
+        // about; see RequestInput::script_filename(). This runs at
+        // plugins_loaded, before WordPress slashes $_SERVER, and the helper
+        // knows that.
+        $script = RequestInput::script_filename();
 
         if ('' === $script) {
             return;
         }
 
-        $relative = PathMap::to_relative($script);
+        $script = wp_normalize_path($script);
 
-        if (PathMap::is_absolute($relative)) {
-            return;
+        $blocks   = $this->blocks();
+        $relative = '';
+
+        // The name as the server gave it, and the file it resolves to: a
+        // detour through ".." names the same file under a key the list does
+        // not hold.
+        $real = realpath($script);
+
+        foreach (array_unique([$script, false !== $real ? wp_normalize_path($real) : '']) as $candidate) {
+            if ('' === $candidate) {
+                continue;
+            }
+
+            $candidate = PathMap::to_relative($candidate);
+
+            if (!PathMap::is_absolute($candidate) && isset($blocks[$candidate])) {
+                $relative = $candidate;
+                break;
+            }
         }
 
-        $blocks = $this->blocks();
-
-        if (!isset($blocks[$relative])) {
+        if ('' === $relative) {
             return;
         }
 
@@ -422,8 +486,9 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
     /**
      * Bring the list in line with what the scan found.
      *
-     * Adds a critical, unknown file; drops an entry whose file is gone, or whose
-     * finding the operator ignored.
+     * Adds a critical, unknown file; drops an entry whose file is gone, whose
+     * finding the operator ignored, or, when the plugin set it, whose finding
+     * no longer exists.
      *
      * @return void
      * @since  3.9.0
@@ -448,8 +513,10 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                 foreach ($rows as $row) {
                     $relative = self::normalise((string) $row->get_property_value('file_path'));
                     $kind     = (string) $row->get_property_value('matched_kind');
+                    $severity = (string) $row->get_property_value('matched_severity');
+                    $category = (string) $row->get_property_value('matched_category');
 
-                    if (!$this->is_candidate($relative, $status, $kind, $inventory)) {
+                    if (!$this->is_candidate($relative, $status, $kind, $inventory, $severity, $category)) {
                         continue;
                     }
 
@@ -464,8 +531,9 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         }
 
         // Entries that no longer have a finding behind them.
-        $blocks = $this->blocks();
-        $changed = false;
+        $blocks          = $this->blocks();
+        $changed         = false;
+        $after_full_scan = $this->after_completed_full_scan();
 
         foreach ($blocks as $relative => $entry) {
             if (!is_file(PathMap::to_absolute($relative))) {
@@ -474,20 +542,113 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                 continue;
             }
 
-            // Ignoring the finding is the operator saying the file is theirs.
-            if (!isset($seen[$relative])) {
-                $row = $model->get_by_path($relative);
+            if (isset($seen[$relative])) {
+                continue;
+            }
 
-                if ($row && 'ignored' === (string) $row->get_property_value('status')) {
-                    unset($blocks[$relative]);
-                    $changed = true;
-                }
+            $row = $model->get_by_path($relative);
+
+            // Ignoring the finding is the operator saying the file is theirs.
+            if ($row && 'ignored' === (string) $row->get_property_value('status')) {
+                unset($blocks[$relative]);
+                $changed = true;
+                continue;
+            }
+
+            // A block the plugin set for a finding goes when the finding has:
+            // a later scan excluded the path, found the file to be the
+            // original, or no longer matched it. Only blocks a scan or the
+            // hourly look set, and only right after a full scan that ran to
+            // the end (see after_completed_full_scan()).
+            $status = $row ? (string) $row->get_property_value('status') : '';
+
+            if ($after_full_scan
+                && in_array((string) ($entry['source'] ?? 'scan'), self::AUTOMATIC_SOURCES, true)
+                && !in_array($status, self::OPEN_FINDING_STATUSES, true)
+            ) {
+                unset($blocks[$relative]);
+                $changed = true;
+                $this->log_released($relative);
             }
         }
 
         if ($changed) {
             $this->store($blocks);
         }
+    }
+
+    /**
+     * Is this sync the one that follows a full file scan run to the end?
+     *
+     * A full scan clears every finding when it starts and records them again
+     * as it goes. While it runs, and after it failed or was cancelled, the
+     * list is half-built, and a block judged against it would be lifted for a
+     * file that is still flagged. The malware walk on its own schedule
+     * announces scan_completed as well, but reads only its own part; it is
+     * told apart by its completion time: run as a step of the full scan, the
+     * walk finishes before the scan does, on its own it finishes after.
+     *
+     * @return bool
+     * @since  3.11.5
+     */
+    private function after_completed_full_scan(): bool
+    {
+        $controller = Forge12_Security::getInstance()->get_controller(ControllerScanner::class);
+        $integrity  = $controller ? $controller->get_extension('file_integrity') : null;
+
+        if (!$integrity instanceof Extension_Scanner_FileIntegrity) {
+            return false;
+        }
+
+        $full       = $integrity->get_scan_status();
+        $full_at    = (string) ($full['completed_at'] ?? '');
+        $started_at = (string) ($full['started_at'] ?? '');
+
+        if ('completed' !== (string) ($full['status'] ?? '') || '' === $full_at || '' === $started_at) {
+            return false;
+        }
+
+        // A scan that skipped its malware step, or could not run it, did not
+        // look again at what the walk had flagged.
+        if ('completed' !== (string) ($full['steps']['malware_scan']['status'] ?? '')) {
+            return false;
+        }
+
+        $walk    = get_option('f12sec_malware_scan_state', []);
+        $walk_at = is_array($walk) ? (string) ($walk['completed_at'] ?? '') : '';
+
+        // A walk that never finished, or finished before this scan began,
+        // is not this scan's walk. All three are UTC in MySQL format, so they
+        // compare as strings.
+        return '' !== $walk_at
+            && strcmp($walk_at, $started_at) >= 0
+            && strcmp($full_at, $walk_at) >= 0;
+    }
+
+    /**
+     * Record that a block went with its finding.
+     *
+     * @param string $relative The file.
+     * @return void
+     * @since  3.11.5
+     */
+    private function log_released(string $relative): void
+    {
+        do_action(
+            'forge12_security/log',
+            'file_unblocked',
+            sprintf(
+                /* translators: %s: file path */
+                __('The block on %s was lifted: the scan no longer reports the file.', 'forge12-security'),
+                $relative
+            ),
+            'info',
+            [
+                'file'   => $relative,
+                'source' => 'scan',
+                LogText::KEY => LogText::of('The block on %s was lifted: the scan no longer reports the file.', [$relative]),
+            ]
+        );
     }
 
     /**
@@ -545,10 +706,12 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
      * @param string                          $status    Finding status.
      * @param string                          $kind      How it was judged.
      * @param Extension_Scanner_Inventory|null $inventory What this installation is known to contain.
+     * @param string                          $severity  The finding's matched_severity; '' when none was recorded.
+     * @param string                          $category  The finding's matched_category; '' when none was recorded.
      * @return bool
      * @since  3.9.0
      */
-    private function is_candidate(string $relative, string $status, string $kind, ?Extension_Scanner_Inventory $inventory): bool
+    private function is_candidate(string $relative, string $status, string $kind, ?Extension_Scanner_Inventory $inventory, string $severity = '', string $category = ''): bool
     {
         if ('' === $relative || $this->never_block($relative)) {
             return false;
@@ -563,6 +726,16 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
             return true;
         }
 
+        // Only high and critical findings are refused; a lower one is reported
+        // and left to the operator, because a rule that reaches too far would
+        // otherwise take a working file offline (F12S-112). Not so for a rule
+        // that describes a shell, a miner or hidden code: that is the dropped
+        // file whatever severity its author gave the rule.
+        if (in_array(strtolower(trim($severity)), self::REPORT_ONLY_SEVERITIES, true)
+            && !in_array(self::category_key($category), self::BLOCK_ALWAYS_CATEGORIES, true)) {
+            return false;
+        }
+
         if ('data_dir_exec' === $kind) {
             // The same question the walk asked, so a finding recorded before
             // it knew the answer does not put the file back on the list.
@@ -570,6 +743,13 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         }
 
         if ('unpublished' === $kind) {
+            // A hosting provider's file name, content not verified: reported as
+            // medium, never listed (F12S-31). A rule match on its content is
+            // recorded as 'suspicious' by the malware scan and judged below.
+            if ('added' === $status && Extension_Scanner_Malware::provider_name_left_to_walk($relative)) {
+                return false;
+            }
+
             // Packages under wp-content bring files their author never listed; only core territory and the root count.
             return false === strpos($relative, 'wp-content/');
         }
@@ -589,6 +769,21 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
         }
 
         return __('matched a malware rule and is not part of this installation', 'forge12-security');
+    }
+
+    /**
+     * Have the malware scan judge one file now.
+     *
+     * @param string $absolute The file on disk.
+     * @return bool|null See Extension_Scanner_Malware::inspect_file(); null without the scanner.
+     * @since  3.11.5
+     */
+    private function inspect(string $absolute): ?bool
+    {
+        $controller = Forge12_Security::getInstance()->get_controller(ControllerScanner::class);
+        $malware    = $controller ? $controller->get_extension('malware') : null;
+
+        return $malware instanceof Extension_Scanner_Malware ? $malware->inspect_file($absolute) : null;
     }
 
     private function inventory(): ?Extension_Scanner_Inventory
@@ -636,7 +831,8 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
             return;
         }
 
-        $model = new Model_FileChecksum(Forge12_Security::getInstance());
+        $model       = new Model_FileChecksum(Forge12_Security::getInstance());
+        $inspections = 0;
 
         foreach ($found as $relative => $kind) {
             $absolute = PathMap::to_absolute($relative);
@@ -667,6 +863,41 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
 
             $bad_name = 'unpublished' === $kind ? KnownBadFiles::rule_for($relative) : '';
 
+            // A hosting provider's file name with a hash nobody has checked:
+            // reported as medium, not listed, no critical alarm (F12S-31).
+            // Not when a scan already matched its content against a rule. The
+            // content is judged here and now rather than left to the next
+            // walk, which may be a day away or the file replaced since.
+            if ('unpublished' === $kind
+                && '' === $bad_name
+                && !($existing && 'suspicious' === (string) $existing->get_property_value('status'))
+                && $inspections < self::MAX_PROVIDER_INSPECTIONS
+                && Extension_Scanner_Malware::provider_name_left_to_walk($relative, $absolute)
+            ) {
+                $inspections++;
+                $verdict = $this->inspect($absolute);
+
+                // A content finding: recorded and logged by the malware scan
+                // exactly as the walk does it; listed like any rule match.
+                if (true === $verdict) {
+                    $this->block($relative, __('matched a malware rule and is not part of this installation', 'forge12-security'), 'watch');
+
+                    continue;
+                }
+
+                if (false === $verdict) {
+                    // Logged once, when first seen: it is never listed, so the
+                    // check that skips a listed file would not stop a repeat.
+                    if (!$existing) {
+                        $this->report_provider_name($model, $relative, $absolute, $hash);
+                    }
+
+                    continue;
+                }
+
+                // Not read after all: judged like any other script in the root.
+            }
+
             if (!$existing) {
                 $model->upsert_by_path($relative, [
                     'expected_hash'    => '',
@@ -681,6 +912,8 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
                             : __('Executable file not part of WordPress core', 'forge12-security')),
                     'matched_category' => '' !== $bad_name ? 'Malware' : ('data_dir_exec' === $kind ? 'Location' : 'Integrity'),
                     'matched_kind'     => $kind,
+                    // The severity it is logged and listed with.
+                    'matched_severity' => '' !== $bad_name ? 'critical' : ReportLevel::severity('high', 'critical'),
                 ]);
             }
 
@@ -723,6 +956,52 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
 
             $this->block($relative, $this->reason_for('added', $kind), 'watch');
         }
+    }
+
+    /**
+     * Record and log a hosting provider's file name whose content nobody has verified.
+     *
+     * Medium, and never put on the list: only the name and the place speak
+     * against the file, and blocking it would switch off something the hosting
+     * may rely on. Ends once the provider's real hash is on
+     * KnownArtifacts::HOSTING_FILE_HASHES (F12S-31).
+     *
+     * @param Model_FileChecksum $model    The findings store.
+     * @param string             $relative The file, relative to the installation root.
+     * @param string             $absolute The same file on disk.
+     * @param string             $hash     Its MD5, as the findings store keeps it.
+     * @return void
+     * @since  3.11.5
+     */
+    private function report_provider_name(Model_FileChecksum $model, string $relative, string $absolute, string $hash): void
+    {
+        $model->upsert_by_path($relative, [
+            'expected_hash'    => '',
+            'current_hash'     => $hash,
+            'status'           => 'added',
+            'file_size'        => (int) filesize($absolute),
+            'last_scanned'     => current_time('mysql', true),
+            'matched_rule'     => __('File name a hosting provider uses; its content has not been verified', 'forge12-security'),
+            'matched_category' => 'Integrity',
+            'matched_kind'     => 'unpublished',
+            'matched_severity' => 'medium',
+        ]);
+
+        do_action(
+            'forge12_security/log',
+            'unpublished_core_file',
+            sprintf(
+                /* translators: %s: path of the file */
+                __('The hourly check found an executable file that does not belong here: %s', 'forge12-security'),
+                $relative
+            ),
+            'medium',
+            [
+                'file'   => $relative,
+                'source' => 'root_watch',
+                LogText::KEY => LogText::of('The hourly check found an executable file that does not belong here: %s', [$relative]),
+            ]
+        );
     }
 
     /**

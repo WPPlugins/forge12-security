@@ -147,6 +147,20 @@ class Extension_Firewall_Egress extends BaseControllerComponent
     private const MAX_HOSTS = 500;
 
     /**
+     * How long no new destination may appear before the baseline counts as covered.
+     *
+     * @var int
+     */
+    private const QUIET_PERIOD = 14 * DAY_IN_SECONDS;
+
+    /**
+     * The longest the learning phase runs, counted from the first destination.
+     *
+     * @var int
+     */
+    private const LEARNING_LIMIT = 30 * DAY_IN_SECONDS;
+
+    /**
      * Register the observer.
      *
      * @return void
@@ -401,8 +415,13 @@ class Extension_Firewall_Egress extends BaseControllerComponent
         $hour = $now - ($now % HOUR_IN_SECONDS);
         $known = isset($hosts[$host]);
 
+        // In the list is not the same as in the baseline. A destination that
+        // first turned up after the learning phase stays unconfirmed until an
+        // administrator accepts it, and keeps being asked about.
+        $confirmed = $known && empty($hosts[$host]['unconfirmed']);
+
         if ($known && (int) ($hosts[$host]['hour'] ?? 0) === $hour) {
-            return true;
+            return $confirmed;
         }
 
         if (!$known && count($hosts) >= self::MAX_HOSTS) {
@@ -418,6 +437,13 @@ class Extension_Firewall_Egress extends BaseControllerComponent
 
         if ($measured) {
             $entry['measured'] = true;
+        } elseif (!$known && self::learning_is_over($hosts, $now)) {
+            // Until 3.11.5 every new destination joined the baseline on its
+            // first call. Some can be triggered by anybody — a pingback, an
+            // oEmbed lookup — so an attacker could add their own host, and
+            // by adding a new one now and then keep the fourteen quiet days
+            // from ever arriving.
+            $entry['unconfirmed'] = true;
         }
 
         $entry['last_seen'] = $now;
@@ -434,7 +460,58 @@ class Extension_Firewall_Egress extends BaseControllerComponent
 
         update_option(self::OPTION_HOSTS, $hosts, false);
 
-        return $known;
+        return $confirmed;
+    }
+
+    /**
+     * The destinations that make up the baseline.
+     *
+     * Neither the ones only counted (MEASURED) nor the ones that appeared
+     * after the learning phase and nobody has accepted yet.
+     *
+     * @param array<string, array<string, mixed>> $hosts The observed destinations.
+     * @return array<string, array<string, mixed>>
+     * @since  3.11.5
+     */
+    private static function baseline_hosts(array $hosts): array
+    {
+        return array_filter(
+            $hosts,
+            static fn ($entry): bool => is_array($entry) && empty($entry['measured']) && empty($entry['unconfirmed'])
+        );
+    }
+
+    /**
+     * Is the learning phase over?
+     *
+     * Over once the baseline is covered — the same test the screen applies
+     * before enforcement may be armed — or, at the latest, a fixed time after
+     * the first destination was seen (thirty days, or the longest schedule on
+     * the site and fourteen days more if that is longer). The second half is
+     * what keeps a stream of new destinations from holding it open for ever.
+     *
+     * @param array<string, array<string, mixed>> $hosts The observed destinations.
+     * @param int                                 $now   Current time.
+     * @return bool
+     * @since  3.11.5
+     */
+    private static function learning_is_over(array $hosts, int $now): bool
+    {
+        $baseline = self::baseline_hosts($hosts);
+
+        if ([] === $baseline) {
+            return false;
+        }
+
+        $first_seen = array_map(static fn (array $entry): int => (int) ($entry['first_seen'] ?? $now), $baseline);
+        $longest    = self::longest_schedule();
+
+        $quiet_for = $now - max($first_seen);
+        if ($quiet_for >= self::QUIET_PERIOD && $quiet_for >= $longest) {
+            return true;
+        }
+
+        return ($now - min($first_seen)) >= max(self::LEARNING_LIMIT, $longest + self::QUIET_PERIOD);
     }
 
     /**
@@ -696,6 +773,13 @@ class Extension_Firewall_Egress extends BaseControllerComponent
 
         $accepted[$host] = time();
 
+        // Accepted is confirmed: the entry in the list says so too.
+        $hosts = $this->get_hosts();
+        if (isset($hosts[$host]['unconfirmed'])) {
+            unset($hosts[$host]['unconfirmed']);
+            update_option(self::OPTION_HOSTS, $hosts, false);
+        }
+
         return update_option(self::OPTION_ALLOWED, $accepted, false);
     }
 
@@ -714,7 +798,10 @@ class Extension_Firewall_Egress extends BaseControllerComponent
     {
         // A destination that is only counted does not say anything about what the
         // site is allowed to do, so it neither fills the baseline nor resets the quiet time.
-        $hosts = array_filter($this->get_hosts(), static fn ($entry): bool => empty($entry['measured']));
+        // Nor does one that appeared after the learning phase and is still waiting
+        // to be accepted — otherwise whoever can make the site call out could keep
+        // this answer at "not ready" for good.
+        $hosts = self::baseline_hosts($this->get_hosts());
 
         if ([] === $hosts) {
             return ['ready' => false, 'reason' => __('Nothing has been observed yet.', 'forge12-security')];
@@ -728,7 +815,7 @@ class Extension_Firewall_Egress extends BaseControllerComponent
 
         $quiet_for = time() - $newest;
 
-        if ($quiet_for < 14 * DAY_IN_SECONDS) {
+        if ($quiet_for < self::QUIET_PERIOD) {
             $days = (int) floor($quiet_for / DAY_IN_SECONDS);
 
             // On a fresh install this is always zero, and "%d day(s) ago" read
@@ -750,7 +837,7 @@ class Extension_Firewall_Egress extends BaseControllerComponent
             ];
         }
 
-        $longest = $this->longest_schedule();
+        $longest = self::longest_schedule();
 
         if ($longest > 0 && $quiet_for < $longest) {
             return [
@@ -767,7 +854,7 @@ class Extension_Firewall_Egress extends BaseControllerComponent
      *
      * @return int
      */
-    private function longest_schedule(): int
+    private static function longest_schedule(): int
     {
         if (!function_exists('wp_get_schedules')) {
             return 0;

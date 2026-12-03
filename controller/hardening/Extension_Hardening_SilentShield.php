@@ -41,11 +41,13 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\SilentShield_Diagnosis;
 use Forge12\Security\Core\SilentShield_Exchange;
 use Forge12\Security\Core\SilentShield_HumanFeatures;
 use Forge12\Security\Core\SilentShield_Pepper;
 use Forge12\Security\Core\SilentShield_Transport_Http;
+use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Forge12_Security;
 
 class Extension_Hardening_SilentShield extends BaseControllerComponent
@@ -63,13 +65,17 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
      * and under a privacy page claiming the opposite.
      *
      * Installations outside the EU can point this at the other host with the
-     * F12_SILENTSHIELD_API_URL constant. The data protection page reports
+     * F12_SECURITY_SILENTSHIELD_API_URL constant (the older name
+     * F12_SILENTSHIELD_API_URL is still read). The data protection page reports
      * whichever one is actually in use rather than assuming this one.
      */
     private const DEFAULT_API_URL = 'https://api-eu.silentshield.io';
 
     /** The field the behaviour client leaves on the form. */
     private const NONCE_FIELD = 'behavior_nonce';
+
+    /** The field the loader adds once the client has loaded ("loaded") or failed to ("failed"). */
+    private const CLIENT_FIELD = 'f12sec_behaviour_client';
 
     /**
      * Hook the login forms.
@@ -106,7 +112,7 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
             [
                 'methods'             => 'POST',
                 'callback'            => [$this, 'rest_test_key'],
-                'permission_callback' => static fn(): bool => current_user_can('manage_options'),
+                'permission_callback' => [Extension_REST_Settings::class, 'can_manage_settings'],
                 'args'                => [
                     // So a key can be checked as typed, before the debounced
                     // save has stored it.
@@ -217,7 +223,7 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
                 return ['ok' => false, 'message' => __('The service refused this key. Check it, or get a new one from silentshield.io. Until then, logins are allowed through unchecked.', 'forge12-security')];
 
             case 'ok':
-                return ['ok' => true, 'message' => __('The service accepted this key. The login, registration and password reset forms are checked.', 'forge12-security')];
+                return ['ok' => true, 'message' => __('The service accepted this key. The login, registration and password reset forms are checked wherever the browser runs the check; a form sent without it is let through and logged.', 'forge12-security')];
         }
 
         return [
@@ -255,9 +261,29 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
      */
     public static function resolved_api_url(): string
     {
-        $url = defined('F12_SILENTSHIELD_API_URL') ? F12_SILENTSHIELD_API_URL : self::DEFAULT_API_URL;
+        return self::api_url_from(
+            defined('F12_SECURITY_SILENTSHIELD_API_URL') ? (string) constant('F12_SECURITY_SILENTSHIELD_API_URL') : null,
+            defined('F12_SILENTSHIELD_API_URL') ? (string) constant('F12_SILENTSHIELD_API_URL') : null
+        );
+    }
 
-        return rtrim((string) $url, '/');
+    /**
+     * The API host, from the values of the two constants that can set it.
+     *
+     * F12_SECURITY_SILENTSHIELD_API_URL carries the plugin's prefix and wins.
+     * F12_SILENTSHIELD_API_URL is the name used until 3.11.4 and is still
+     * read, so a wp-config.php written for it keeps working.
+     *
+     * @param string|null $current Value of F12_SECURITY_SILENTSHIELD_API_URL, or null.
+     * @param string|null $legacy  Value of F12_SILENTSHIELD_API_URL, or null.
+     * @return string The base URL without a trailing slash.
+     * @since  3.11.5
+     */
+    public static function api_url_from(?string $current, ?string $legacy): string
+    {
+        $url = $current ?? $legacy ?? self::DEFAULT_API_URL;
+
+        return rtrim($url, '/');
     }
 
     /**
@@ -361,6 +387,59 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
     }
 
     /**
+     * What a submission without a behaviour nonce is worth.
+     *
+     * A missing nonce is what a scripted POST looks like — and also what a
+     * visitor without JavaScript looks like, and every visitor while the API
+     * host cannot be reached and its client never loads. Refusing all of them
+     * would turn an outage at somebody else's server into a locked door at
+     * ours. So the loader marks the form once the client has actually loaded
+     * (or failed to): only when it says the client was there and running is
+     * a missing nonce refused (F12S-51), and never for a trusted address.
+     * Everything else is let through, and said so in the log rather than
+     * passed in silence; the firewall and the rate limiter stand between a
+     * scripted login and the site.
+     *
+     * @return bool|null False to refuse, null to let through unchecked.
+     * @since  3.11.5
+     */
+    private function judge_missing_nonce(): ?bool
+    {
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- A marker set by the loader script, compared against one literal value.
+        $client = isset($_POST[self::CLIENT_FIELD]) ? sanitize_key(wp_unslash($_POST[self::CLIENT_FIELD])) : '';
+
+        if ('loaded' === $client && !TrustedIPs::is_current_request_trusted()) {
+            do_action(
+                'forge12_security/log',
+                'silentshield_no_nonce',
+                __('Form submitted without the behaviour check although the check had loaded; refused.', 'forge12-security'),
+                'warning',
+                [
+                    LogText::KEY      => LogText::of('Form submitted without the behaviour check although the check had loaded; refused.'),
+                    'client'          => 'loaded',
+                    'coalesce_window' => 300,
+                ]
+            );
+
+            return false;
+        }
+
+        do_action(
+            'forge12_security/log',
+            'silentshield_no_nonce',
+            __('Form submitted without the behaviour check (no JavaScript, the check could not load, or a script); let through unchecked.', 'forge12-security'),
+            'info',
+            [
+                LogText::KEY      => LogText::of('Form submitted without the behaviour check (no JavaScript, the check could not load, or a script); let through unchecked.'),
+                'client'          => in_array($client, ['loaded', 'failed'], true) ? $client : 'none',
+                'coalesce_window' => 300,
+            ]
+        );
+
+        return null;
+    }
+
+    /**
      * Ask the service what the submitted nonce was worth.
      *
      * Three outcomes, and only one of them refuses anything: true for a verdict
@@ -381,15 +460,7 @@ class Extension_Hardening_SilentShield extends BaseControllerComponent
         $nonce = isset($_POST[self::NONCE_FIELD]) ? sanitize_text_field(wp_unslash($_POST[self::NONCE_FIELD])) : '';
 
         if ('' === $nonce) {
-            // No nonce means the behaviour client never ran. That is what a
-            // scripted POST straight to wp-login.php looks like — but it is
-            // also what a visitor with JavaScript disabled looks like, and
-            // what every request looks like if the API host is unreachable and
-            // the client never loaded. Refusing here would turn an outage at
-            // somebody else's server into a locked door at ours, so a missing
-            // nonce is reported and allowed through; the firewall and the rate
-            // limiter are what stand between a scripted login and the site.
-            return null;
+            return $this->judge_missing_nonce();
         }
 
         $website_key = (string) Forge12_Security::getInstance()->get_settings()['hardening_silentshield_api_key'];

@@ -1,6 +1,6 @@
 {
     "name": "forge12-security",
-    "version": "3.11.4",
+    "version": "3.11.5",
     "private": true,
     "description": "Forge12 Security Plugin Admin UI",
     "scripts": {
@@ -14,12 +14,11 @@
     },
     "dependencies": {
         "@wordpress/api-fetch": "^6.0.0",
-        "@wordpress/components": "^27.0.0",
         "@wordpress/element": "^5.0.0",
         "@wordpress/i18n": "^4.0.0",
         "lucide-react": "^0.577.0",
         "qrcode-generator": "^2.0.4",
-        "react-router-dom": "^6.20.0",
+        "react-router-dom": "^7.18.7",
         "recharts": "^2.10.0"
     }
 }

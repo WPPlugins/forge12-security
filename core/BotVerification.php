@@ -117,6 +117,27 @@ class BotVerification
     private const CACHE_UNVERIFIABLE = 10 * MINUTE_IN_SECONDS;
 
     /**
+     * Transient counting the reverse DNS lookups made for ordinary requests.
+     *
+     * One key for the whole site, not one per address: the point is to bound
+     * what a sender with a fresh address per request can cost.
+     *
+     * @since 3.11.5
+     */
+    public const DNS_BUDGET_KEY = 'f12sec_botverify_dns_budget';
+
+    /**
+     * Lookups allowed per minute on the request path, unless filtered.
+     *
+     * Ample for real crawlers, whose verdict is kept for hours per address,
+     * and small enough that a PTR zone answering slowly on purpose cannot tie
+     * up the PHP workers of the site.
+     *
+     * @since 3.11.5
+     */
+    private const DNS_BUDGET_PER_MINUTE = 20;
+
+    /**
      * The bot catalog, loaded once per request.
      *
      * @var array|null
@@ -199,7 +220,16 @@ class BotVerification
             return false;
         }
 
-        return self::VERIFIED === (self::verify($user_agent, $ip)['verdict'] ?? '');
+        $bot = self::identify($user_agent);
+
+        if (null === $bot) {
+            return false;
+        }
+
+        // Within the site-wide lookup budget: this runs on requests that are
+        // about to be refused, and a sender rotating addresses can make every
+        // one of them such a request.
+        return self::VERIFIED === (self::verify_claim_bounded($bot, $ip)['verdict'] ?? '');
     }
 
     /**
@@ -207,10 +237,11 @@ class BotVerification
      *
      * @param string $user_agent The User-Agent header value.
      * @param string $ip         The raw client address.
+     * @param bool   $allow_dns  Whether reverse DNS may be used. See verify_claim().
      * @return array{claimed: string, vendor: string, verdict: string, method: string, reason: string}
      * @since  3.3.46
      */
-    public static function verify(string $user_agent, string $ip): array
+    public static function verify(string $user_agent, string $ip, bool $allow_dns = true): array
     {
         $bot = self::identify($user_agent);
 
@@ -218,7 +249,121 @@ class BotVerification
             return self::result('', '', self::UNVERIFIABLE, 'none', 'no_claim');
         }
 
-        return self::verify_claim($bot, $ip);
+        return self::verify_claim($bot, $ip, $allow_dns);
+    }
+
+    /**
+     * Check a claim on the request path: ranges always, reverse DNS within a budget.
+     *
+     * The published ranges are asked first and cost nothing. Only when they do
+     * not prove the claim and the vendor offers reverse DNS is a lookup made,
+     * and then only if the verdict for this address is not already known and
+     * the site has not used up its lookups for this minute. Past the budget
+     * the answer is the one the ranges gave — "could not check" for a vendor
+     * that publishes none — which accuses nobody.
+     *
+     * Until 3.11.5 the bot check and the rate limit asked DNS for every new
+     * address that claimed a crawler. With an IPv6 /64 every request has a new
+     * address, and a PTR zone that answers slowly on purpose held a PHP worker
+     * per request until the resolver gave up.
+     *
+     * @param array  $bot A catalog entry.
+     * @param string $ip  The raw client address.
+     * @return array{claimed: string, vendor: string, verdict: string, method: string, reason: string}
+     * @since  3.11.5
+     */
+    public static function verify_claim_bounded(array $bot, string $ip): array
+    {
+        $cheap = self::verify_claim($bot, $ip, false);
+
+        if (self::VERIFIED === $cheap['verdict'] || !self::offers_rdns($bot) || !filter_var($ip, FILTER_VALIDATE_IP)) {
+            return $cheap;
+        }
+
+        $cached = get_transient(self::cache_key($bot, $ip, true));
+
+        if (is_array($cached) && isset($cached['verdict'])) {
+            return $cached;
+        }
+
+        if (!self::take_dns_budget()) {
+            return $cheap;
+        }
+
+        return self::verify_claim($bot, $ip, true);
+    }
+
+    /**
+     * Whether a catalog entry can be checked by reverse DNS.
+     *
+     * @param array $bot A catalog entry.
+     * @return bool
+     */
+    private static function offers_rdns(array $bot): bool
+    {
+        foreach ((array) ($bot['methods'] ?? []) as $method) {
+            if ('rdns' === ($method['type'] ?? '')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Take one lookup from the site-wide budget of the current minute.
+     *
+     * @return bool False when the budget is used up.
+     */
+    private static function take_dns_budget(): bool
+    {
+        /**
+         * Filters how many reverse DNS lookups ordinary requests may cause per minute.
+         *
+         * @since 3.11.5
+         *
+         * @param int $limit Lookups per minute for the whole site. 0 switches them off.
+         */
+        $limit = (int) apply_filters('forge12_security/bot_verification/dns_budget', self::DNS_BUDGET_PER_MINUTE);
+
+        if ($limit <= 0) {
+            return false;
+        }
+
+        $minute = intdiv(time(), MINUTE_IN_SECONDS);
+        $state  = get_transient(self::DNS_BUDGET_KEY);
+
+        if (!is_array($state) || (int) ($state['minute'] ?? 0) !== $minute) {
+            $state = ['minute' => $minute, 'used' => 0];
+        }
+
+        if ((int) $state['used'] >= $limit) {
+            return false;
+        }
+
+        $state['used'] = (int) $state['used'] + 1;
+        set_transient(self::DNS_BUDGET_KEY, $state, 2 * MINUTE_IN_SECONDS);
+
+        return true;
+    }
+
+    /**
+     * The transient key a verdict is cached under.
+     *
+     * The DNS flag belongs in the key: a verdict reached without asking DNS is
+     * a weaker answer, and handing it back to a caller that would have asked
+     * would cache away the very check it wanted.
+     *
+     * @param array  $bot       A catalog entry.
+     * @param string $ip        The raw client address.
+     * @param bool   $allow_dns Whether DNS was allowed.
+     * @return string
+     */
+    private static function cache_key(array $bot, string $ip, bool $allow_dns): string
+    {
+        $claimed = (string) ($bot['name'] ?? $bot['pattern'] ?? '');
+
+        return 'f12sec_botverify_' . md5(wp_hash($ip . '|' . $claimed . '|' . ($allow_dns ? 'dns' : 'nodns')));
     }
 
     /**
@@ -246,14 +391,17 @@ class BotVerification
             return self::result($claimed, $vendor, self::UNVERIFIABLE, 'none', 'no_usable_address');
         }
 
-        // The flag belongs in the key: a verdict reached without asking DNS is
-        // a weaker answer, and handing it back to a caller that would have
-        // asked would cache away the very check it wanted.
-        $cache_key = 'f12sec_botverify_' . md5(wp_hash($ip . '|' . $claimed . '|' . ($allow_dns ? 'dns' : 'nodns')));
-        $cached    = get_transient($cache_key);
+        // Only a verdict that cost a lookup is kept. One reached without DNS is
+        // a walk through a list in memory and cheaper than reading it back;
+        // storing it was a database write per new address (since 3.11.5 not).
+        $cache_key = $allow_dns ? self::cache_key($bot, $ip, true) : '';
 
-        if (is_array($cached) && isset($cached['verdict'])) {
-            return $cached;
+        if ('' !== $cache_key) {
+            $cached = get_transient($cache_key);
+
+            if (is_array($cached) && isset($cached['verdict'])) {
+                return $cached;
+            }
         }
 
         // Ranges first: no network, no waiting, and the only method some
@@ -276,7 +424,9 @@ class BotVerification
             ? self::CACHE_VERIFIED
             : (self::FORGED === $result['verdict'] ? self::CACHE_FORGED : self::CACHE_UNVERIFIABLE);
 
-        set_transient($cache_key, $result, $ttl);
+        if ('' !== $cache_key) {
+            set_transient($cache_key, $result, $ttl);
+        }
 
         return $result;
     }
@@ -502,6 +652,35 @@ class BotVerification
     }
 
     /**
+     * Whether a string is a well-formed block in prefix/length notation.
+     *
+     * The address has to be valid and the length a plain number that fits its
+     * family: 0 to 32 for IPv4, 0 to 128 for IPv6. `1.2.3.4/`, `/abc` and
+     * `1.2.3.4/33` are not blocks, and a check that read them as length 0
+     * matched every address there is.
+     *
+     * @param string $cidr The candidate.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function is_valid_cidr(string $cidr): bool
+    {
+        $parts = explode('/', trim($cidr));
+
+        if (2 !== count($parts) || !preg_match('/^\d{1,3}$/', $parts[1])) {
+            return false;
+        }
+
+        $packed = @inet_pton($parts[0]);
+
+        if (false === $packed || !filter_var($parts[0], FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        return (int) $parts[1] <= strlen($packed) * 8;
+    }
+
+    /**
      * Is a feed too old to prove a negative?
      *
      * @param array $feed The feed record.
@@ -694,6 +873,30 @@ class BotVerification
     }
 
     /**
+     * The User-Agent of the weekly download.
+     *
+     * The plugin and its version only. The lists are public and nothing about
+     * the site is needed to fetch them; until 3.11.4 the site address went to
+     * ten vendors every week without anybody having agreed to it. The operator
+     * can switch it on (firewall_bot_ranges_identify_site), and the privacy
+     * page then says so.
+     *
+     * @return string The User-Agent header value.
+     * @since  3.11.5
+     */
+    public static function refresh_user_agent(): string
+    {
+        $agent    = 'forge12-security/' . F12_SECURITY_VERSION;
+        $settings = (array) \Forge12\Security\Forge12_Security::getInstance()->get_settings();
+
+        if (!empty($settings['firewall_bot_ranges_identify_site'])) {
+            $agent .= '; ' . home_url('/');
+        }
+
+        return $agent;
+    }
+
+    /**
      * Fetch the published range lists again.
      *
      * Every failure mode here ends with the previous list still in place: a
@@ -721,7 +924,7 @@ class BotVerification
 
             $response = wp_remote_get($url, [
                 'timeout'    => 15,
-                'user-agent' => 'forge12-security/' . F12_SECURITY_VERSION . '; ' . home_url('/'),
+                'user-agent' => self::refresh_user_agent(),
             ]);
 
             if (is_wp_error($response) || 200 !== (int) wp_remote_retrieve_response_code($response)) {

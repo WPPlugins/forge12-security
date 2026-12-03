@@ -32,16 +32,17 @@ final class KnownArtifacts
     /**
      * Directory below wp-content => plugin folders (or theme folders) one of which must be installed.
      *
-     * An empty list means the directory is expected on its own: Redux is a
-     * framework that many themes and plugins bundle, so there is no single
-     * folder to ask for.
+     * Redux is a framework that many themes and plugins bundle, so besides its
+     * own plugin folder a loaded Redux class counts as installed (see
+     * FRAMEWORK_CLASSES). Without either, the folder is just a place to put
+     * things and is checked like any other.
      *
      * @var array<string, string[]>
      */
     private const DATA_DIRECTORIES = [
         'uploads/borlabs-cookie/'               => ['borlabs-cookie'],
         'uploads/wpforms/'                      => ['wpforms-lite', 'wpforms'],
-        'uploads/redux/'                        => [],
+        'uploads/redux/'                        => ['redux-framework'],
         'uploads/cache/wpml/'                   => ['sitepress-multilingual-cms'],
         'uploads/wp-staging/'                   => ['wp-staging', 'wp-staging-pro'],
         'uploads/mailpoet/'                     => ['mailpoet'],
@@ -67,12 +68,25 @@ final class KnownArtifacts
     ];
 
     /**
+     * Data directory => classes whose presence means the framework is installed.
+     *
+     * @var array<string, string[]>
+     */
+    private const FRAMEWORK_CLASSES = [
+        'uploads/redux/' => ['ReduxFramework', 'Redux'],
+    ];
+
+    /**
      * Names a hosting provider drops in the installation root.
      *
      * Reported by the operator as provider files (a Strato installation and one
-     * at another provider), so they are expected in the root and nowhere else.
-     * The pattern for the hidden loader is deliberately narrow: `.ht`, three to
-     * twelve letters or digits, `.appconfig.php`.
+     * at another provider). The name is only half of it: a name is the first
+     * thing somebody who knows this list would borrow, so these are expected
+     * only when their SHA-256 is on HOSTING_FILE_HASHES. The pattern for the
+     * hidden loader is deliberately narrow: `.ht`, three to twelve letters or
+     * digits, `.appconfig.php`. Only one real name is on record
+     * (`.htdg2idn.appconfig.php`, one installation); one sample does not show
+     * which part is random, so the pattern is not narrowed further.
      *
      * @var string[]
      */
@@ -80,22 +94,43 @@ final class KnownArtifacts
         '/^it-api\.php$/',
         '/^wp-itapi\.php$/',
         '/^\.ht[a-z0-9]{3,12}\.appconfig\.php$/',
-        '/^wordfence-waf\.php$/',
     ];
 
     /**
-     * Whether a file in the installation root is one a hosting provider or a
-     * firewall plugin puts there.
+     * SHA-256 of provider files whose content was read and found to be the provider's => what it is.
      *
-     * @param string $relative Installation-relative path.
-     * @return bool True only for a bare name in the root, never for a path below it.
-     * @since  3.11.4
+     * Empty until such a file has been looked at. A provider file with a hash
+     * that is not here is still reported, as a medium finding that is not
+     * blocked while the malware walk reads its content, otherwise like any
+     * other script in the root (see {@see self::is_unverified_hosting_name()}
+     * and Extension_Scanner_Malware::provider_name_left_to_walk()). Once a
+     * provider's file is on this list it is expected and not reported at all.
+     *
+     * @var array<string, string>
      */
-    public static function is_hosting_root_file(string $relative): bool
+    private const HOSTING_FILE_HASHES = [];
+
+    /**
+     * Is this a file in the root that carries a provider's name, but no hash on HOSTING_FILE_HASHES?
+     *
+     * Such a finding rests on the name and the place alone: nothing about the
+     * content has been checked against the provider's file. Until the hashes
+     * of the real provider files are on HOSTING_FILE_HASHES, the scanner
+     * reports it as medium, does not put it on the block list and raises no
+     * critical alarm (F12S-31). Whether the content matched a malware rule is
+     * a separate finding of the malware scan and is not weakened by this.
+     *
+     * @param string      $relative Installation-relative path.
+     * @param string|null $absolute The file on disk. Taken from the installation root when null.
+     * @param array|null  $hashes   SHA-256 => label of known provider files. HOSTING_FILE_HASHES when null.
+     * @return bool True only for a bare name in the root.
+     * @since  3.11.5
+     */
+    public static function is_unverified_hosting_name(string $relative, ?string $absolute = null, ?array $hashes = null): bool
     {
         $relative = ltrim(str_replace('\\', '/', $relative), '/');
 
-        if (false !== strpos($relative, '/')) {
+        if ('' === $relative || false !== strpos($relative, '/')) {
             return false;
         }
 
@@ -103,11 +138,161 @@ final class KnownArtifacts
 
         foreach (self::HOSTING_ROOT_PATTERNS as $pattern) {
             if (1 === preg_match($pattern, $name)) {
-                return true;
+                $absolute = $absolute ?? PathMap::abspath() . $relative;
+                $hash     = is_file($absolute) ? (string) @hash_file('sha256', $absolute) : '';
+
+                return '' === $hash || !isset(($hashes ?? self::HOSTING_FILE_HASHES)[$hash]);
             }
         }
 
         return false;
+    }
+
+    /**
+     * Whether a file in the installation root is one a hosting provider or a
+     * firewall plugin puts there.
+     *
+     * Never by name alone (F12S-31). Wordfence's loader is expected while
+     * Wordfence is installed and the file holds nothing but what Wordfence
+     * writes there; a provider script only with a hash on HOSTING_FILE_HASHES.
+     *
+     * @param string        $relative  Installation-relative path.
+     * @param string|null   $absolute  The file on disk. Taken from the installation root when null.
+     * @param callable|null $installed Takes a folder name, returns whether that plugin is installed. Looked up on disk when null.
+     * @param array|null    $hashes    SHA-256 => label of known provider files. HOSTING_FILE_HASHES when null.
+     * @param string|null   $plugins   The plugin directory Wordfence's loader has to point into. PathMap::plugins_dir() when null.
+     * @return bool True only for a bare name in the root, never for a path below it.
+     * @since  3.11.4
+     * @since  3.11.5 $plugins.
+     */
+    public static function is_hosting_root_file(string $relative, ?string $absolute = null, ?callable $installed = null, ?array $hashes = null, ?string $plugins = null): bool
+    {
+        $relative = ltrim(str_replace('\\', '/', $relative), '/');
+
+        if ('' === $relative || false !== strpos($relative, '/')) {
+            return false;
+        }
+
+        $name     = strtolower($relative);
+        $absolute = $absolute ?? PathMap::abspath() . $relative;
+
+        if ('wordfence-waf.php' === $name) {
+            $installed = $installed ?? [self::class, 'folder_installed'];
+
+            if (!$installed('wordfence')) {
+                return false;
+            }
+
+            $bootstrap = self::wordfence_loader_target((string) @file_get_contents($absolute, false, null, 0, 8192));
+
+            return null !== $bootstrap
+                && self::is_wordfence_bootstrap($bootstrap, dirname($absolute), $plugins ?? PathMap::plugins_dir());
+        }
+
+        foreach (self::HOSTING_ROOT_PATTERNS as $pattern) {
+            if (1 === preg_match($pattern, $name)) {
+                $hash = is_file($absolute) ? (string) @hash_file('sha256', $absolute) : '';
+
+                return '' !== $hash && isset(($hashes ?? self::HOSTING_FILE_HASHES)[$hash]);
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Does this content say nothing but what Wordfence writes into wordfence-waf.php?
+     *
+     * Read as PHP tokens with comments and whitespace dropped: one block that
+     * loads a `wordfence/waf/bootstrap.php` when it exists, after defining
+     * WFWAF_* constants to plain strings. Anything else — another include, a
+     * call, a variable — and the file is checked like any other. Where that
+     * bootstrap.php lies is for {@see self::is_wordfence_bootstrap()} to judge.
+     *
+     * @param string $content The file's content.
+     * @return string|null The path expression it loads, as written (a literal,
+     *                     optionally after `__DIR__.`); null when the content
+     *                     is anything but that block.
+     */
+    private static function wordfence_loader_target(string $content): ?string
+    {
+        if ('' === $content || !function_exists('token_get_all')) {
+            return null;
+        }
+
+        $code = '';
+        foreach (@token_get_all($content) as $token) {
+            if (is_array($token)) {
+                if (in_array($token[0], [T_COMMENT, T_DOC_COMMENT, T_WHITESPACE, T_OPEN_TAG, T_CLOSE_TAG], true)) {
+                    continue;
+                }
+                $code .= $token[1];
+            } else {
+                $code .= $token;
+            }
+        }
+
+        // A literal without anything PHP would expand: single quotes, or
+        // double quotes without $, { or a backslash.
+        $literal   = "(?:'[^'\\\\]*'|\"[^\"\\\\\$\\{]*\")";
+        $bootstrap = "(?:__DIR__\\.)?(?:'[^'\\\\]*/wordfence/waf/bootstrap\\.php'|\"[^\"\\\\\$\\{]*/wordfence/waf/bootstrap\\.php\")";
+        $value     = "(?:__DIR__\\.)?{$literal}";
+
+        $pattern = '~^if\\(file_exists\\((' . $bootstrap . ')\\)\\)\\{'
+            . '(?:define\\((?:\'WFWAF_[A-Z_]+\'|"WFWAF_[A-Z_]+"),' . $value . '\\);)*'
+            . '(?:include_once|require_once|include|require)\\(?\\1\\)?;'
+            . '\\}$~';
+
+        return 1 === preg_match($pattern, $code, $match) ? $match[1] : null;
+    }
+
+    /**
+     * Whether the path a loader includes is Wordfence's own bootstrap.php.
+     *
+     * The name alone says nothing: `…/uploads/x/wordfence/waf/bootstrap.php`
+     * ends the same way. It has to be the file in this installation's plugin
+     * directory, written without `.` or `..` segments that could lead out of it.
+     *
+     * @param string $expression What the loader includes, as returned by wordfence_loader_target().
+     * @param string $dir        The directory of the loader, which `__DIR__` stands for.
+     * @param string $plugins    The plugin directory.
+     * @return bool
+     * @since  3.11.5
+     */
+    private static function is_wordfence_bootstrap(string $expression, string $dir, string $plugins): bool
+    {
+        if ('' === $plugins) {
+            return false;
+        }
+
+        $relative = 0 === strpos($expression, '__DIR__.');
+        $literal  = $relative ? substr($expression, strlen('__DIR__.')) : $expression;
+        $path     = substr($literal, 1, -1);
+
+        if ($relative) {
+            $path = PathMap::normalise($dir) . $path;
+        }
+
+        $path = str_replace('\\', '/', $path);
+
+        foreach (explode('/', $path) as $segment) {
+            if ('.' === $segment || '..' === $segment) {
+                return false;
+            }
+        }
+
+        $expected = PathMap::normalise($plugins) . '/wordfence/waf/bootstrap.php';
+
+        if ($path === $expected) {
+            return true;
+        }
+
+        // The plugin directory reached through a link: Wordfence writes the
+        // path PHP resolved, which may not be the one WordPress was given.
+        $real_path     = @realpath($path);
+        $real_expected = @realpath($expected);
+
+        return false !== $real_path && false !== $real_expected && $real_path === $real_expected;
     }
 
     /**
@@ -144,7 +329,13 @@ final class KnownArtifacts
                 return false;
             }
 
-            return [] === $folders || self::any_installed($folders, $installed);
+            foreach (self::FRAMEWORK_CLASSES[$directory] ?? [] as $class) {
+                if (class_exists($class, false)) {
+                    return true;
+                }
+            }
+
+            return self::any_installed($folders, $installed);
         }
 
         return false;

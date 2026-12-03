@@ -52,6 +52,93 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     public const CONTINUE_ARGS = ['resume'];
 
     /**
+     * Answers of published_origin().
+     *
+     * @since 3.11.5
+     */
+    public const ORIGIN_ORIGINAL     = 'original';
+    public const ORIGIN_NOT_ORIGINAL = 'not_original';
+    public const ORIGIN_UNVERIFIABLE = 'unverifiable';
+
+    /**
+     * The PHP files a WordPress package puts into the installation root.
+     *
+     * Used only to tell which root files could be vouched for by the core
+     * manifest when that manifest cannot be loaded.
+     *
+     * @since 3.11.5
+     */
+    private const CORE_ROOT_FILES = [
+        'index.php',
+        'wp-activate.php',
+        'wp-blog-header.php',
+        'wp-comments-post.php',
+        'wp-config-sample.php',
+        'wp-cron.php',
+        'wp-links-opml.php',
+        'wp-load.php',
+        'wp-login.php',
+        'wp-mail.php',
+        'wp-settings.php',
+        'wp-signup.php',
+        'wp-trackback.php',
+        'xmlrpc.php',
+    ];
+
+    /**
+     * The scripts a WordPress package puts directly into wp-admin, wp-admin/network and wp-admin/user.
+     *
+     * The fallback for an installation that has never loaded the core
+     * manifest: these may be requested directly, so they are the files whose
+     * origin "cannot be checked" rather than "is not the original" while
+     * wordpress.org is out of reach. Any other name there is judged as a file
+     * nobody published. Taken from WordPress 7.1.
+     *
+     * @since 3.11.5
+     */
+    private const WP_ADMIN_SHIPPED = [
+        'about.php', 'admin-ajax.php', 'admin-footer.php', 'admin-functions.php', 'admin-header.php',
+        'admin-post.php', 'admin.php', 'async-upload.php', 'authorize-application.php', 'comment.php',
+        'contribute.php', 'credits.php', 'custom-background.php', 'custom-header.php', 'customize.php',
+        'edit-comments.php', 'edit-form-advanced.php', 'edit-form-blocks.php', 'edit-form-comment.php',
+        'edit-link-form.php', 'edit-tag-form.php', 'edit-tags.php', 'edit.php', 'erase-personal-data.php',
+        'export-personal-data.php', 'export.php', 'font-library.php', 'freedoms.php', 'import.php', 'index.php',
+        'install-helper.php', 'install.php', 'link-add.php', 'link-manager.php', 'link-parse-opml.php', 'link.php',
+        'load-scripts.php', 'load-styles.php', 'media-new.php', 'media-upload.php', 'media.php', 'menu-header.php',
+        'menu.php', 'moderation.php', 'ms-admin.php', 'ms-delete-site.php', 'ms-edit.php', 'ms-options.php',
+        'ms-sites.php', 'ms-themes.php', 'ms-upgrade-network.php', 'ms-users.php', 'my-sites.php', 'nav-menus.php',
+        'network.php', 'options-connectors.php', 'options-discussion.php', 'options-general.php',
+        'options-head.php', 'options-media.php', 'options-permalink.php', 'options-privacy.php',
+        'options-reading.php', 'options-writing.php', 'options.php', 'plugin-editor.php', 'plugin-install.php',
+        'plugins.php', 'post-new.php', 'post.php', 'press-this.php', 'privacy-policy-guide.php', 'privacy.php',
+        'profile.php', 'revision.php', 'setup-config.php', 'site-editor.php', 'site-health-info.php',
+        'site-health.php', 'term.php', 'theme-editor.php', 'theme-install.php', 'themes.php', 'tools.php',
+        'update-core.php', 'update.php', 'upgrade-functions.php', 'upgrade.php', 'upload.php', 'user-edit.php',
+        'user-new.php', 'users.php', 'widgets-form-blocks.php', 'widgets-form.php', 'widgets.php',
+        'network/about.php', 'network/admin.php', 'network/contribute.php', 'network/credits.php',
+        'network/edit.php', 'network/freedoms.php', 'network/index.php', 'network/menu.php',
+        'network/plugin-editor.php', 'network/plugin-install.php', 'network/plugins.php', 'network/privacy.php',
+        'network/profile.php', 'network/settings.php', 'network/setup.php', 'network/site-info.php',
+        'network/site-new.php', 'network/site-settings.php', 'network/site-themes.php', 'network/site-users.php',
+        'network/sites.php', 'network/theme-editor.php', 'network/theme-install.php', 'network/themes.php',
+        'network/update-core.php', 'network/update.php', 'network/upgrade.php', 'network/user-edit.php',
+        'network/user-new.php', 'network/users.php',
+        'user/about.php', 'user/admin.php', 'user/contribute.php', 'user/credits.php', 'user/freedoms.php',
+        'user/index.php', 'user/menu.php', 'user/privacy.php', 'user/profile.php', 'user/user-edit.php',
+    ];
+
+    /**
+     * The paths of the last core manifest that loaded, kept beyond its transient.
+     *
+     * array{version: string, locale: string, paths: string[]}. Not autoloaded:
+     * it is read only when the manifest cannot be loaded right now, and then
+     * only to tell a file WordPress ships from one nobody published.
+     *
+     * @since 3.11.5
+     */
+    public const OPTION_CORE_MANIFEST = 'f12sec_core_manifest_paths';
+
+    /**
      * Seconds a single run may spend when nothing says otherwise.
      *
      * Small on purpose — see time_budget() for why the limit PHP reports is
@@ -272,8 +359,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      *
      * Covers three cases with one check: installations activated before this
      * existed (still on `twicedaily`), a changed setting, and a leftover event
-     * from the Pro plugin's former scan cron. Nothing is scheduled that was not
-     * scheduled already — a disabled scanner stays disabled.
+     * from the Pro plugin's former scan cron.
+     *
+     * A missing event is planned again while the scanner is enabled: activation
+     * is the only other place that creates it, so an event lost once — a write
+     * of the cron option from a concurrent request overtaking the move below,
+     * or a reset that cleared the hook — would otherwise stay lost. A disabled
+     * scanner stays without one.
      *
      * @return void
      */
@@ -281,6 +373,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     {
         $event = wp_get_scheduled_event(self::SCAN_HOOK);
         if (!$event) {
+            $this->restore_scan_schedule();
             return;
         }
 
@@ -312,6 +405,39 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         }
 
         wp_unschedule_event($event->timestamp, self::SCAN_HOOK);
+        wp_schedule_event($next, self::SCAN_SCHEDULE, self::SCAN_HOOK);
+    }
+
+    /**
+     * Plan the recurring scan again after it went missing.
+     *
+     * The first run is one interval slot away, not due at once: a scan due
+     * now sets wp-cron off in parallel, which is how the event got lost in the
+     * first place. The slot is aligned to the interval so that two requests
+     * healing at the same moment land on the same timestamp and share one
+     * entry instead of leaving two recurring scans behind.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    private function restore_scan_schedule(): void
+    {
+        if (!Forge12_Security::getInstance()->is_module_enabled('file_scanner')) {
+            return;
+        }
+
+        $schedules = wp_get_schedules();
+        $wanted = (int) ($schedules[self::SCAN_SCHEDULE]['interval'] ?? 0);
+        if ($wanted <= 0) {
+            return;
+        }
+
+        $now  = time();
+        $next = (intdiv($now, $wanted) + 1) * $wanted;
+        if ($next - $now < self::MIN_SCAN_INTERVAL) {
+            $next += $wanted;
+        }
+
         wp_schedule_event($next, self::SCAN_SCHEDULE, self::SCAN_HOOK);
     }
 
@@ -741,7 +867,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $message = sprintf(
             /* translators: 1: number of runs, 2: name of the scan step, 3: the last file reached */
-            __('The server ended the scan %1$d times in a row during "%2$s" without it getting any further, so it has been stopped and a new scan can be started. Last file reached: %3$s', 'forge12-security'),
+            _n('The server ended the scan %1$d time during "%2$s" without it getting any further, so it has been stopped and a new scan can be started. Last file reached: %3$s', 'The server ended the scan %1$d times in a row during "%2$s" without it getting any further, so it has been stopped and a new scan can be started. Last file reached: %3$s', (int) $stalled, 'forge12-security'),
             $stalled,
             $step,
             '' !== $last ? $last : '—'
@@ -1035,6 +1161,13 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
      */
     public function continue_on_admin_request(): void
     {
+        // admin_init also runs for anonymous calls to admin-post.php and
+        // admin-ajax.php. Only an administrator's page load carries the scan;
+        // anyone else could drive it as often as they liked (F12S-62).
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
         // Not on the scanner screen itself: its polling loop is already asking,
         // and two askers means two runs racing for the same lock.
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
@@ -1141,7 +1274,12 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->fail_scan(
                     sprintf(
                         /* translators: 1: number of pauses, 2: name of the scan step, 3: memory in use in MB, 4: memory limit in MB */
-                        __('The scan paused %1$d times in a row during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.', 'forge12-security'),
+                        _n(
+                            'The scan paused %1$d time during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.',
+                            'The scan paused %1$d times in a row during "%2$s" because PHP\'s memory was nearly used up (%3$d MB of %4$d MB), and it got no further, so it has been stopped. Raise WP_MEMORY_LIMIT or the memory_limit of the server (256M is usually enough) and start a new scan.',
+                            (int) $count,
+                            'forge12-security'
+                        ),
                         $count,
                         '' !== $step ? $step : '—',
                         $used,
@@ -1280,7 +1418,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             if ($cleared > 0) {
                 $this->add_log(
                     /* translators: %d: number of findings removed */
-                    sprintf(__('Cleared %d previous finding(s)', 'forge12-security'), $cleared),
+                    sprintf(_n('Cleared %d previous finding', 'Cleared %d previous findings', (int) $cleared, 'forge12-security'), $cleared),
                     'info'
                 );
             }
@@ -1288,7 +1426,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     sprintf(
                         /* translators: %d: number of files */
-                        __('%d reported file(s) are gone since the last scan. Nothing here removed them, so the paths are watched from now on — a file that comes back on its own is put back by something.', 'forge12-security'),
+                        _n('%d reported file is gone since the last scan. Nothing here removed it, so the path is watched from now on — a file that comes back on its own is put back by something.', '%d reported files are gone since the last scan. Nothing here removed them, so the paths are watched from now on — a file that comes back on its own is put back by something.', (int) $watched, 'forge12-security'),
                         $watched
                     ),
                     'info'
@@ -1417,7 +1555,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             'forge12_security/log',
             'file_scan_completed',
             /* translators: %d: number of files checked */
-            sprintf(__('File integrity scan completed. %d files checked.', 'forge12-security'), $this->state['files_scanned']),
+            sprintf(_n('File integrity scan completed. %d file checked.', 'File integrity scan completed. %d files checked.', (int) $this->state['files_scanned'], 'forge12-security'), $this->state['files_scanned']),
             'info',
             [
                 'total_files'  => $this->state['files_scanned'],
@@ -1487,7 +1625,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 'file_scan_failed',
                 sprintf(
                     /* translators: 1: number of files scanned, 2: the error */
-                    __('File integrity scan stopped after %1$d files: %2$s', 'forge12-security'),
+                    _n('File integrity scan stopped after %1$d file: %2$s', 'File integrity scan stopped after %1$d files: %2$s', (int) $scanned, 'forge12-security'),
                     $scanned,
                     $e->getMessage()
                 ),
@@ -2232,10 +2370,22 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             // A name that only malware uses is called that, not "not part of core".
             $bad_name = $executable ? KnownBadFiles::rule_for($relative_path) : '';
 
+            // A hosting provider's file name with a hash nobody has checked:
+            // only the name and the place speak against it (F12S-31).
+            $provider_name = $executable && '' === $bad_name && Extension_Scanner_Malware::provider_name_left_to_walk($relative_path, $absolute_path);
+
             if ($executable) {
-                $row['matched_rule']     = '' !== $bad_name ? $bad_name : __('Executable file not part of WordPress core', 'forge12-security');
+                $row['matched_rule']     = '' !== $bad_name
+                    ? $bad_name
+                    : ($provider_name
+                        ? __('File name a hosting provider uses; its content has not been verified', 'forge12-security')
+                        : __('Executable file not part of WordPress core', 'forge12-security'));
                 $row['matched_category'] = '' !== $bad_name ? 'Malware' : 'Integrity';
                 $row['matched_kind']     = 'unpublished';
+
+                if ($provider_name) {
+                    $row['matched_severity'] = 'medium';
+                }
             }
 
             $this->record_file($model, $relative_path, $row);
@@ -2265,8 +2415,9 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                     ),
                     // A suspicion, not a verdict: nothing here says what the file does.
                     // Critical is kept for what a signature has confirmed, unless the
-                    // operator chose to see everything as it was before 3.11.4.
-                    ReportLevel::severity('high', 'critical'),
+                    // operator chose to see everything as it was before 3.11.4. A
+                    // provider's file name is medium at either level: the name alone.
+                    $provider_name ? 'medium' : ReportLevel::severity('high', 'critical'),
                     ['file' => $relative_path, 'package' => 'wordpress-core']
                 );
             }
@@ -2341,11 +2492,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
     /**
      * Absolute directory prefixes the location rule must not judge.
      *
-     * The first entry is the important one: this plugin keeps its own working
-     * directory inside uploads and writes an index.php and an .htaccess into it
-     * on creation. Without this the very first scan would report the scanner's
-     * own two files, which is how a check earns a reputation for crying wolf
-     * before it has found anything.
+     * The first entries are this plugin's own: the firewall loader Pro writes
+     * into the working directory in uploads, and its configuration. They are
+     * named by exact path. The index.php stubs written there pass as stubs; any
+     * other PHP file in the working directory is judged like one anywhere else
+     * in uploads.
      *
      * @return string[] Normalised absolute prefixes, each with a trailing slash.
      * @since  3.3.34
@@ -2356,11 +2507,16 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             return rtrim(str_replace('\\', '/', $path), '/') . '/';
         };
 
-        $uploads = wp_upload_dir(null, false);
         $exclusions = [];
 
-        if (empty($uploads['error']) && !empty($uploads['basedir'])) {
-            $exclusions[] = $norm($uploads['basedir'] . '/f12-security');
+        // The firewall loader and its configuration, by exact path: with the
+        // trailing slash added here, is_expected_in_data_dir() matches the
+        // file itself and nothing that merely starts with its name. The whole
+        // working directory used to be exempt, so a shell put into it was
+        // never judged by its location and the hourly look released it again.
+        // Its index.php stubs pass as stubs, like anywhere else.
+        foreach (ScanExclusions::own_loader_files() as $file) {
+            $exclusions[] = $norm($file);
         }
 
         // Where quarantine and backups lived before 3.4.6. Still excluded: an
@@ -4109,10 +4265,33 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             return;
         }
 
+        // Directories the walk could not open. Their files may still be
+        // included by name, so "no threats detected" would be a statement
+        // about files nobody read.
+        $walk_state = get_option('f12sec_malware_scan_state', []);
+        $unreadable = is_array($walk_state) ? (array) ($walk_state['unreadable_dirs'] ?? []) : [];
+
+        if (!empty($unreadable)) {
+            $this->add_log(
+                sprintf(
+                    /* translators: 1: number of directories, 2: list of directory paths */
+                    _n(
+                        'Malware scan not complete: %1$d directory could not be opened and its files were not checked: %2$s',
+                        'Malware scan not complete: %1$d directories could not be opened and their files were not checked: %2$s',
+                        count($unreadable),
+                        'forge12-security'
+                    ),
+                    count($unreadable),
+                    implode(', ', array_slice($unreadable, 0, 10))
+                ),
+                'warning'
+            );
+        }
+
         if ($new_findings > 0) {
             /* translators: %d: number of suspicious files */
-            $this->add_log(sprintf(__('Malware scan found %d suspicious files', 'forge12-security'), $new_findings), 'warning');
-        } else {
+            $this->add_log(sprintf(_n('Malware scan found %d suspicious file', 'Malware scan found %d suspicious files', (int) $new_findings, 'forge12-security'), $new_findings), 'warning');
+        } elseif (empty($unreadable)) {
             $this->add_log(__('Malware scan — no threats detected', 'forge12-security'), 'success');
         }
 
@@ -4252,7 +4431,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         if ($new_findings > 0) {
             /* translators: %d: number of findings */
-            $this->add_log(sprintf(__('Content safety: %d findings', 'forge12-security'), $new_findings), 'warning');
+            $this->add_log(sprintf(_n('Content safety: %d finding', 'Content safety: %d findings', (int) $new_findings, 'forge12-security'), $new_findings), 'warning');
         } else {
             $this->add_log(__('Content safety — clean', 'forge12-security'), 'success');
         }
@@ -4284,8 +4463,14 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $checked = 0;
 
         /* translators: %d: number of paths being checked */
-        $this->add_log(sprintf(__('Checking %d sensitive paths...', 'forge12-security'), count($sensitive_paths)));
+        $this->add_log(sprintf(_n('Checking %d sensitive path...', 'Checking %d sensitive paths...', count($sensitive_paths), 'forge12-security'), count($sensitive_paths)));
         $this->save_state();
+
+        // A request to this site itself, so the same rule as core's own
+        // loopback requests: verification follows https_local_ssl_verify
+        // rather than being switched off outright (F12S-87).
+        /** This filter is documented in wp-includes/class-wp-http-streams.php */
+        $sslverify = (bool) apply_filters('https_local_ssl_verify', false);
 
         foreach ($sensitive_paths as $path => $label) {
             $checked++;
@@ -4294,7 +4479,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $response = wp_remote_head($url, [
                 'timeout'     => 5,
                 'redirection' => 0,
-                'sslverify'   => false,
+                'sslverify'   => $sslverify,
             ]);
 
             if (is_wp_error($response)) {
@@ -4334,7 +4519,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $admins = get_users(['role' => 'administrator', 'fields' => ['ID', 'user_login', 'user_pass', 'user_registered']]);
         /* translators: %d: number of administrator accounts */
-        $this->add_log(sprintf(__('Checking %d administrator accounts...', 'forge12-security'), count($admins)));
+        $this->add_log(sprintf(_n('Checking %d administrator account...', 'Checking %d administrator accounts...', count($admins), 'forge12-security'), count($admins)));
         $this->save_state();
 
         $issues = 0;
@@ -4409,8 +4594,15 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $plugin_count = count(get_plugins());
         $theme_count = count(wp_get_themes());
 
-        /* translators: 1: number of plugins, 2: number of themes */
-        $this->add_log(sprintf(__('Checking WordPress core, %1$d plugins and %2$d themes for vulnerabilities...', 'forge12-security'), $plugin_count, $theme_count));
+        $this->add_log(
+            __('Checking WordPress core, plugins and themes for vulnerabilities...', 'forge12-security')
+            . ' '
+            /* translators: %d: number of installed plugins */
+            . sprintf(_n('%d plugin installed.', '%d plugins installed.', (int) $plugin_count, 'forge12-security'), $plugin_count)
+            . ' '
+            /* translators: %d: number of installed themes */
+            . sprintf(_n('%d theme installed.', '%d themes installed.', (int) $theme_count, 'forge12-security'), $theme_count)
+        );
         $this->save_state();
 
         $vuln_scanner->run_scan();
@@ -4427,11 +4619,11 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         if ($vulnerable > 0) {
             /* translators: %d: number of vulnerable plugins and themes */
-            $this->add_log(sprintf(__('%d vulnerable plugins/themes found!', 'forge12-security'), $vulnerable), 'warning');
+            $this->add_log(sprintf(_n('%d vulnerable plugin/theme found!', '%d vulnerable plugins/themes found!', (int) $vulnerable, 'forge12-security'), $vulnerable), 'warning');
         }
         if ($outdated > 0) {
             /* translators: %d: number of outdated plugins and themes */
-            $this->add_log(sprintf(__('%d outdated plugins/themes', 'forge12-security'), $outdated), 'warning');
+            $this->add_log(sprintf(_n('%d outdated plugin/theme', '%d outdated plugins/themes', (int) $outdated, 'forge12-security'), $outdated), 'warning');
         }
         if ($total_issues === 0) {
             $this->add_log(__('All plugins and themes — up to date, no known vulnerabilities', 'forge12-security'), 'success');
@@ -4447,7 +4639,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         $issues = 0;
         $admins = get_users(['role' => 'administrator']);
         /* translators: %d: number of administrator accounts */
-        $this->add_log(sprintf(__('Auditing %d administrator accounts...', 'forge12-security'), count($admins)));
+        $this->add_log(sprintf(_n('Auditing %d administrator account...', 'Auditing %d administrator accounts...', count($admins), 'forge12-security'), count($admins)));
         $this->save_state();
 
         $suspicious_names = ['admin', 'test', 'administrator', 'root', 'user', 'demo', 'guest', 'support', 'manager', 'superadmin', 'sysadmin', 'webmaster', 'backup', 'temp', 'default', 'system'];
@@ -4576,7 +4768,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
                 $this->add_log(
                     sprintf(
                         /* translators: 1: plugin folder name, 2: number of files */
-                        __('%1$s matches its released contents (%2$d files).', 'forge12-security'),
+                        _n('%1$s matches its released contents (%2$d file).', '%1$s matches its released contents (%2$d files).', (int) $report['checked'], 'forge12-security'),
                         $report['plugin'],
                         (int) $report['checked']
                     ),
@@ -4620,7 +4812,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->add_log(
                 sprintf(
                     /* translators: %d: number of further changed files not listed */
-                    __('%d further changed files are not listed individually.', 'forge12-security'),
+                    _n('%d further changed file is not listed individually.', '%d further changed files are not listed individually.', (int) $hidden, 'forge12-security'),
                     $hidden
                 ),
                 'warning'
@@ -4704,7 +4896,7 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
             $this->add_log(
                 sprintf(
                     /* translators: %d: number of scheduled events with no callback */
-                    __('%d scheduled event(s) have no code listening to them — usually leftovers from removed plugins.', 'forge12-security'),
+                    _n('%d scheduled event has no code listening to it — usually a leftover from a removed plugin.', '%d scheduled events have no code listening to them — usually leftovers from removed plugins.', (int) $orphans, 'forge12-security'),
                     $orphans
                 )
             );
@@ -4851,8 +5043,60 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
 
         $checksums = $data['checksums'];
         set_transient('f12sec_core_checksums', $checksums, DAY_IN_SECONDS);
+        self::keep_core_manifest_paths($checksums, (string) get_bloginfo('version'), self::core_package_locale());
 
         return $checksums;
+    }
+
+    /**
+     * Keep the names of a manifest that loaded, for when the next one does not.
+     *
+     * The transient holding the manifest expires, and a failed reload caches an
+     * empty answer. Without a record of what WordPress publishes, "cannot be
+     * checked" had to be granted to anything under wp-admin, a shell dropped
+     * there included. Written only when the version or locale changes, so the
+     * daily reload costs no write.
+     *
+     * @param array  $checksums Path => md5 as the API returned it.
+     * @param string $version   WordPress version it was asked for.
+     * @param string $locale    Package locale it was asked for.
+     * @return void
+     * @since  3.11.5
+     */
+    private static function keep_core_manifest_paths(array $checksums, string $version, string $locale): void
+    {
+        $stored = get_option(self::OPTION_CORE_MANIFEST, []);
+
+        if (is_array($stored) && ($stored['version'] ?? '') === $version && ($stored['locale'] ?? '') === $locale && !empty($stored['paths'])) {
+            return;
+        }
+
+        $paths = array_values(array_filter(array_map('strval', array_keys($checksums)), static function (string $path): bool {
+            return '' !== $path && false === strpos($path, '..');
+        }));
+
+        update_option(self::OPTION_CORE_MANIFEST, [
+            'version' => $version,
+            'locale'  => $locale,
+            'paths'   => $paths,
+        ], false);
+    }
+
+    /**
+     * Whether the last core manifest that loaded listed this path.
+     *
+     * @param string $relative ABSPATH-relative path with forward slashes.
+     * @return bool
+     * @since  3.11.5
+     */
+    private static function last_manifest_lists(string $relative): bool
+    {
+        // Asked only when the manifest cannot be loaded and the file is new to
+        // the inventory, so a linear look through a few thousand names is fine.
+        $stored = get_option(self::OPTION_CORE_MANIFEST, []);
+        $paths  = is_array($stored) && isset($stored['paths']) && is_array($stored['paths']) ? $stored['paths'] : [];
+
+        return in_array($relative, $paths, true);
     }
 
     /**
@@ -5395,6 +5639,77 @@ class Extension_Scanner_FileIntegrity extends BaseControllerComponent
         }
 
         return in_array((string) md5_file($absolute_path), $expected, true);
+    }
+
+    /**
+     * Where a file stands against its published checksum, in three answers.
+     *
+     * is_published_original() can only say yes or no, and an empty manifest
+     * makes it say no. For a scan that is the right side to err on. For a
+     * decision taken on a live request it is not: when wordpress.org could not
+     * be reached, a core entry point that was merely new to the inventory was
+     * "not original" and File Guard refused the site's front page. Being unable
+     * to check is a different answer from having checked, and this keeps them
+     * apart.
+     *
+     * Only core can be unverifiable. A plugin or theme without published
+     * hashes is, far more often than not, one WordPress.org has never seen, so
+     * an empty answer there stays "not original" exactly as before. In the root,
+     * only the names WordPress itself ships count: a file dropped beside them
+     * has no claim to be core just because the manifest is out of reach.
+     *
+     * @param string $absolute_path Absolute path to the file.
+     * @return string One of the ORIGIN_* constants.
+     * @since  3.11.5
+     */
+    public function published_origin(string $absolute_path): string
+    {
+        $relative = PathMap::to_relative($absolute_path);
+
+        if ('' === $relative || PathMap::is_absolute($relative) || !is_readable($absolute_path)) {
+            return self::ORIGIN_NOT_ORIGINAL;
+        }
+
+        $expected = $this->published_checksum_for($relative);
+
+        if ([] !== $expected) {
+            return in_array((string) md5_file($absolute_path), $expected, true)
+                ? self::ORIGIN_ORIGINAL
+                : self::ORIGIN_NOT_ORIGINAL;
+        }
+
+        if (self::is_shipped_core_name($relative) && !$this->core_checksums_available()) {
+            return self::ORIGIN_UNVERIFIABLE;
+        }
+
+        return self::ORIGIN_NOT_ORIGINAL;
+    }
+
+    /**
+     * Does WordPress ship a file under this name?
+     *
+     * Answered from the last core manifest that loaded, and from two fixed
+     * lists — the root files of a package and the scripts directly in wp-admin
+     * — that hold even on an installation that never loaded one. Every name
+     * under wp-admin and wp-includes used to qualify, so while the manifest was
+     * out of reach a shell dropped at wp-admin/x.php was "cannot be checked":
+     * not blocked, logged once a day as a warning.
+     *
+     * @param string $relative ABSPATH-relative path with forward slashes.
+     * @return bool
+     * @since  3.11.5
+     */
+    private static function is_shipped_core_name(string $relative): bool
+    {
+        if (in_array($relative, self::CORE_ROOT_FILES, true)) {
+            return true;
+        }
+
+        if (0 === strpos($relative, 'wp-admin/') && in_array(substr($relative, strlen('wp-admin/')), self::WP_ADMIN_SHIPPED, true)) {
+            return true;
+        }
+
+        return self::last_manifest_lists($relative);
     }
 
     /**

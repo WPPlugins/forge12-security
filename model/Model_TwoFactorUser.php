@@ -193,7 +193,8 @@ class Model_TwoFactorUser extends BaseModel
             return false;
         }
 
-        $codes = json_decode($entry->get_property_value('recovery_codes', '[]'), true);
+        $stored = (string) $entry->get_property_value('recovery_codes', '[]');
+        $codes = json_decode($stored, true);
 
         if (!is_array($codes)) {
             return false;
@@ -218,16 +219,21 @@ class Model_TwoFactorUser extends BaseModel
 
         $table = $this->get_table_name();
 
+        // Spent only if the list is still the one read above. Two requests
+        // carrying the same code both find it in their copy; reading and then
+        // writing unconditionally let both succeed (F12S-38). With the old
+        // value in the WHERE clause the second write matches no row.
         $result = $this->Database->query(
             $this->Database->prepare(
-                "UPDATE $table SET recovery_codes = %s, last_used = %s WHERE user_id = %d",
+                "UPDATE $table SET recovery_codes = %s, last_used = %s WHERE user_id = %d AND recovery_codes = %s",
                 wp_json_encode(array_values($codes)),
                 current_time('mysql', true),
-                $user_id
+                $user_id,
+                $stored
             )
         );
 
-        return $result !== false;
+        return is_numeric($result) && (int) $result > 0;
     }
 
     /**

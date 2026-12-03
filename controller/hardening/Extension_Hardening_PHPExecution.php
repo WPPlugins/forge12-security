@@ -69,8 +69,13 @@ class Extension_Hardening_PHPExecution extends BaseControllerComponent
         $upload_dir = wp_upload_dir();
         $htaccess_path = $upload_dir['basedir'] . '/.htaccess';
 
+        // Every extension Apache may hand to PHP: Debian's stock handler is
+        // `\.ph(ar|p|tml)$`, other setups add .php5, .php7, .pht. Up to 3.11.4
+        // this denied *.php and *.phtml only, so an uploaded .phar or .php7
+        // still ran (F12S-52). One block, no blank line inside: uninstall.php
+        // removes from the marker to the first blank line.
         $content = "# Forge12 Security - Block PHP execution\n"
-            . "<Files *.php>\n"
+            . "<FilesMatch \"(?i)\\.(php[0-9]*|phtml|pht|phar|phps)$\">\n"
             . "    <IfModule mod_authz_core.c>\n"
             . "        Require all denied\n"
             . "    </IfModule>\n"
@@ -78,17 +83,7 @@ class Extension_Hardening_PHPExecution extends BaseControllerComponent
             . "        Order deny,allow\n"
             . "        Deny from all\n"
             . "    </IfModule>\n"
-            . "</Files>\n"
-            . "\n"
-            . "<Files *.phtml>\n"
-            . "    <IfModule mod_authz_core.c>\n"
-            . "        Require all denied\n"
-            . "    </IfModule>\n"
-            . "    <IfModule !mod_authz_core.c>\n"
-            . "        Order deny,allow\n"
-            . "        Deny from all\n"
-            . "    </IfModule>\n"
-            . "</Files>";
+            . "</FilesMatch>";
 
         $existing = $this->fs_exists($htaccess_path) ? $this->fs_get_contents($htaccess_path) : '';
 
@@ -96,9 +91,19 @@ class Extension_Hardening_PHPExecution extends BaseControllerComponent
             $existing = '';
         }
 
-        if (strpos($existing, 'Forge12 Security') === false) {
-            $this->fs_put_contents($htaccess_path, $content . "\n\n" . $existing);
+        if (str_contains($existing, $content)) {
+            return;
         }
+
+        // An earlier version's block — two <Files> sections under the same
+        // marker — is replaced, not left next to the new one.
+        $existing = (string) preg_replace(
+            '/# Forge12 Security - Block PHP execution\R(?:\s*<Files(?:Match)?\b[^>]*>.*?<\/Files(?:Match)?>)+\R*/s',
+            '',
+            $existing
+        );
+
+        $this->fs_put_contents($htaccess_path, $content . "\n\n" . ltrim($existing));
     }
 
     /**

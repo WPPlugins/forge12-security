@@ -99,7 +99,7 @@ class Model_RestRoute extends BaseModel
                 'decision'       => $this->decision,
                 'hits'           => $this->hits,
                 'blocked_hits'   => $this->blocked_hits,
-                'last_seen'      => $this->last_seen ?: current_time('mysql'),
+                'last_seen'      => $this->last_seen ?: current_time('mysql', true),
             ],
             ['id' => $this->id],
             ['%s', '%s', '%s', '%d', '%d', '%s'],
@@ -115,7 +115,7 @@ class Model_RestRoute extends BaseModel
      */
     protected function insert(): mixed
     {
-        $now = current_time('mysql');
+        $now = current_time('mysql', true);
 
         return $this->Database->insert(
             $this->get_table_name(),
@@ -152,14 +152,15 @@ class Model_RestRoute extends BaseModel
      */
     public function record(string $route, bool $blocked): void
     {
-        $route = self::normalise($route);
+        // A route, not a URL: nothing is read out of it again.
+        $route = self::normalise_route($route);
 
         if ('' === $route) {
             return;
         }
 
         $table = $this->get_table_name();
-        $now = current_time('mysql');
+        $now = current_time('mysql', true);
 
         // Exactly one statement. This runs on every anonymous REST request, so
         // a read followed by a write would double the database traffic of the
@@ -268,6 +269,22 @@ class Model_RestRoute extends BaseModel
             $path = substr($path, $position + strlen($prefix));
         }
 
+        return self::normalise_route($path);
+    }
+
+    /**
+     * Reduce a route — already resolved, not a URL — to its table form.
+     *
+     * Nothing is parsed out of it: a "?" or a "/wp-json/" inside a route is
+     * part of what WordPress matches, and reading a second route out of it
+     * would decide on one WordPress never dispatches to.
+     *
+     * @param string $path A route as WordPress resolves it, e.g. from RequestInput::rest_route().
+     * @return string The normalised route, or an empty string if there is none.
+     * @since  3.11.5
+     */
+    public static function normalise_route(string $path): string
+    {
         $path = '/' . trim($path, '/');
 
         if ('/' === $path) {
@@ -399,16 +416,60 @@ class Model_RestRoute extends BaseModel
      */
     public static function decision_for(string $path, array $extra = []): string
     {
-        $route = self::normalise($path);
+        return self::decide(self::normalise($path), $extra);
+    }
+
+    /**
+     * The decision that applies to a route WordPress has already resolved.
+     *
+     * Use this one whenever the route is known, e.g. from
+     * RequestInput::rest_route(): it takes the route as it is instead of
+     * reading it out of a URL again.
+     *
+     * @param string $route A resolved route, e.g. '/wp/v2/users'.
+     * @param array  $extra Further routes to treat as allowed (typed by hand).
+     * @return string One of the DECISION_* constants.
+     * @since  3.11.5
+     */
+    public static function decision_for_route(string $route, array $extra = []): string
+    {
+        return self::decide(self::normalise_route($route), $extra);
+    }
+
+    /**
+     * Match a normalised route against the decisions in force.
+     *
+     * Case-insensitive, because WordPress matches routes with the `i`
+     * modifier: a closed /wp/v2/users that /wp/v2/USERS walked past was not
+     * closed.
+     *
+     * @param string $route The normalised route.
+     * @param array  $extra Further routes to treat as allowed.
+     * @return string One of the DECISION_* constants.
+     * @since  3.11.5
+     */
+    private static function decide(string $route, array $extra): string
+    {
+        $route = strtolower($route);
 
         if ('' === $route) {
             return self::DECISION_DEFAULT;
         }
 
-        $candidates = self::decisions();
+        $candidates = [];
+
+        foreach (self::decisions() as $candidate => $decision) {
+            $candidate = strtolower((string) $candidate);
+
+            // Two entries that differ only in case are one route to
+            // WordPress; if they disagree, the closed one wins.
+            if (!isset($candidates[$candidate]) || self::DECISION_BLOCK === $decision) {
+                $candidates[$candidate] = (string) $decision;
+            }
+        }
 
         foreach ($extra as $typed) {
-            $typed = self::normalise((string) $typed);
+            $typed = strtolower(self::normalise((string) $typed));
 
             // A route typed by hand never overrides one closed on the page.
             // Both are the operator's own instructions, and between two of

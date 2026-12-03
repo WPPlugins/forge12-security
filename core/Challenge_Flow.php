@@ -44,7 +44,10 @@ final class Challenge_Flow
      *                                      if it is a form post (the sign-in form); 'login' (bool): the sign-in
      *                                      page may be challenged; 'terminate' (callable): ends the request, exit
      *                                      by default; 'on_decision' (callable): called with the decision before
-     *                                      a challenge or help page is sent, for logging.
+     *                                      a challenge or help page is sent, for logging; 'flags' (array): fixed
+     *                                      values for the gate's cli, cron, rest and logged_in, instead of what
+     *                                      is read from the request; 'trigger' (string): what asked for the
+     *                                      check, one of Challenge_Gate::TRIGGER_* ('other' when not given).
      * @return array{state: string, action: string, reason: string, key: string}
      */
     public static function run(string $ip, string $ua, array $options = []): array
@@ -76,11 +79,18 @@ final class Challenge_Flow
                 self::posted(Challenge_Help::FIELD_TOKEN),
                 self::posted(Challenge_Help::FIELD_EMAIL),
                 self::posted(Challenge_Help::FIELD_MESSAGE),
-                self::posted(Challenge_Help::FIELD_TRAP)
+                self::posted(Challenge_Help::FIELD_TRAP),
+                $ip
             );
 
-            self::respond(static function () use ($key, $sent): void {
-                Challenge_Help::render($key, $sent['ok'] ? 'thanks' : 'form', $sent['error']);
+            // On a failed attempt the visitor gets the form back with what they typed.
+            $typed = [
+                'email'   => self::posted(Challenge_Help::FIELD_EMAIL),
+                'message' => self::posted(Challenge_Help::FIELD_MESSAGE),
+            ];
+
+            self::respond(static function () use ($key, $sent, $typed): void {
+                Challenge_Help::render($key, $sent['ok'] ? 'thanks' : 'form', $sent['error'], $sent['ok'] ? [] : $typed, $sent['ok'] ? '' : ($sent['field'] ?? ''));
             }, $sent['ok'] ? 200 : 403, $terminate);
 
             return self::outcome(self::ENDED, Challenge_Gate::HELP, 'help_form', $key);
@@ -113,7 +123,18 @@ final class Challenge_Flow
             $wrong = $task_form && !$expired;
         }
 
-        $decision = Challenge_Gate::decide($ip, $ua, RequestInput::uri(), ['allow_login' => !empty($options['login'])]);
+        $flags = [];
+        if (isset($options['flags']) && is_array($options['flags'])) {
+            $flags = array_intersect_key($options['flags'], array_flip(['cli', 'cron', 'rest', 'logged_in']));
+        }
+        $flags['allow_login'] = !empty($options['login']);
+        // What asked for the check, and whether this is a browser asking for a
+        // page: the sign-in form counts as a page above, but only a real page
+        // view may ever be let through unanswered.
+        $flags['trigger']   = isset($options['trigger']) && is_string($options['trigger']) ? $options['trigger'] : Challenge_Gate::TRIGGER_OTHER;
+        $flags['page_view'] = Challenge_Gate::is_page_view();
+
+        $decision = Challenge_Gate::decide($ip, $ua, $flags);
 
         if (Challenge_Gate::PASS === $decision['action']) {
             return self::outcome(self::CONTINUE, Challenge_Gate::PASS, $decision['reason'], $decision['key']);
@@ -131,13 +152,29 @@ final class Challenge_Flow
             return self::outcome(self::ENDED, Challenge_Gate::HELP, $decision['reason'], $decision['key']);
         }
 
-        Challenge_Gate::note_shown($decision['key']);
+        Challenge_Gate::note_shown($decision['key'], $ip);
 
         self::respond(static function () use ($wrong, $expired): void {
             Challenge_Page::render($wrong, $expired);
         }, 403, $terminate);
 
         return self::outcome(self::ENDED, Challenge_Gate::CHALLENGE, $decision['reason'], $decision['key']);
+    }
+
+    /**
+     * Whether an outcome of run() means the visitor proved the check.
+     *
+     * CONTINUE alone does not say that: an exception, an address without a key or
+     * a browser the page was shown to often enough are let through as well. A
+     * caller that forgives something on a pass — the sign-in lockout — asks this.
+     *
+     * @param array{state: string, action: string, reason: string, key: string} $outcome What run() returned.
+     * @return bool
+     */
+    public static function is_solved(array $outcome): bool
+    {
+        return Challenge_Gate::PASS === ($outcome['action'] ?? '')
+            && in_array($outcome['reason'] ?? '', ['proof', 'solved'], true);
     }
 
     /**

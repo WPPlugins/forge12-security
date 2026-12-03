@@ -7,6 +7,9 @@
 
 namespace Forge12\Security\Core;
 
+use Forge12\Security\Controller\ControllerGDPR;
+use Forge12\Security\Forge12_Security;
+
 if (!defined('ABSPATH')) { exit; }
 
 /**
@@ -80,9 +83,9 @@ final class SilentShield_Challenge
      * Whether the nonce solves the seed.
      *
      * The seed must carry a valid signature of this site and not be expired,
-     * and sha256(seed . nonce) must start with DIFFICULTY_BITS zero bits. A
-     * solved seed may be submitted more than once within its five minutes;
-     * that is accepted, because the cookie is the pass, not the seed.
+     * and sha256(seed . nonce) must start with DIFFICULTY_BITS zero bits. This
+     * only checks; whoever hands out a pass for a solution asks
+     * redeem_solution(), which also spends the seed.
      *
      * @param string $seed  Seed as issued by seed().
      * @param string $nonce Solution found by the browser.
@@ -104,6 +107,27 @@ final class SilentShield_Challenge
         }
 
         return self::has_leading_zero_bits(hash('sha256', $seed . $nonce, true), self::DIFFICULTY_BITS);
+    }
+
+    /**
+     * Whether the nonce solves the seed, and the seed has not been used for a pass before.
+     *
+     * The one call that may hand something out for a solution. A solved seed is
+     * spent by the first pass it earns: passed on to a fleet of bots, it used to
+     * earn each of them its own for five minutes.
+     *
+     * @param string $seed  Seed as issued by seed().
+     * @param string $nonce Solution found by the browser.
+     * @return bool True only for the first caller with a valid solution.
+     * @since  3.11.5
+     */
+    public static function redeem_solution(string $seed, string $nonce): bool
+    {
+        if (!self::verify_solution($seed, $nonce)) {
+            return false;
+        }
+
+        return AtomicTransient::claim('f12sec_seed_used_' . substr(hash('sha256', $seed), 0, 40), self::SEED_TTL + 60);
     }
 
     /**
@@ -179,7 +203,7 @@ final class SilentShield_Challenge
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- The proof-of-work is what is verified here, not a CSRF token.
         $nonce = isset($_POST[self::FIELD_NONCE]) && is_string($_POST[self::FIELD_NONCE]) ? sanitize_text_field(wp_unslash($_POST[self::FIELD_NONCE])) : '';
 
-        if ('' === $seed || '' === $nonce || !self::verify_solution($seed, $nonce)) {
+        if ('' === $seed || '' === $nonce || !self::redeem_solution($seed, $nonce)) {
             return false;
         }
 
@@ -194,10 +218,11 @@ final class SilentShield_Challenge
      * Only prints. Status code, no-cache headers and the end of the request
      * belong to the caller, which knows why the page is shown.
      *
-     * @param array{text?: string, code?: string, url?: string, label?: string} $unblock What to offer a person wrongly challenged; empty for nothing.
+     * @param array{text?: string, code?: string, url?: string, label?: string} $unblock          What to offer a person wrongly challenged; empty for nothing.
+     * @param array{text?: string, code?: string, url?: string, label?: string} $noscript_unblock The same, printed only inside <noscript>; empty for nothing.
      * @return void
      */
-    public static function render(array $unblock = []): void
+    public static function render(array $unblock = [], array $noscript_unblock = []): void
     {
         $lang    = str_replace('_', '-', (string) get_bloginfo('language'));
         $charset = (string) get_bloginfo('charset');
@@ -259,7 +284,41 @@ final class SilentShield_Challenge
      */
     private static function cookie_mac(string $expires): string
     {
-        return hash_hmac('sha256', self::COOKIE_CONTEXT . $expires, wp_salt('auth'));
+        return hash_hmac('sha256', self::COOKIE_CONTEXT . $expires . '|' . self::visitor_key(), wp_salt('auth'));
+    }
+
+    /**
+     * Whom a cookie is for: the challenge key of this request's network prefix and User-Agent.
+     *
+     * Part of the signature only, never of the value, so the cookie still
+     * carries nothing that identifies the visitor — but one that was solved in
+     * one browser is not valid in another, or from another network.
+     *
+     * @return string Challenge_Identity::key(), '' when the address has no usable prefix.
+     */
+    private static function visitor_key(): string
+    {
+        return Challenge_Identity::key(self::client_ip(), RequestInput::user_agent());
+    }
+
+    /**
+     * The visitor's address, resolved the way the rest of the plugin resolves it.
+     *
+     * @return string
+     */
+    private static function client_ip(): string
+    {
+        $app        = class_exists(Forge12_Security::class) ? Forge12_Security::getInstance() : null;
+        $gdpr       = $app ? $app->get_controller(ControllerGDPR::class) : null;
+        $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
+
+        if ($anonymizer && method_exists($anonymizer, 'get_client_ip')) {
+            return (string) $anonymizer->get_client_ip();
+        }
+
+        $remote = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+
+        return filter_var($remote, FILTER_VALIDATE_IP) ? $remote : '';
     }
 
     /**
@@ -357,13 +416,16 @@ final class SilentShield_Challenge
             . 'text-align:center;box-shadow:0 1px 3px rgba(0,0,0,.08)}'
             . 'h1{font-size:24px;margin-bottom:8px}'
             . 'p{color:#646970;font-size:15px;line-height:1.5;margin-bottom:16px}'
+            . '.status:empty{margin:0}'
             . '.notice{background:#fcf9e8;color:#1d2327;padding:12px 16px;border-radius:8px;font-size:14px}'
             . 'button{font:inherit;padding:8px 16px;border-radius:6px;border:1px solid #8c8f94;background:#f6f7f7;cursor:pointer}'
+            . 'a{color:#2271b1}'
             . '@media (prefers-color-scheme:dark){'
             . 'body{background:#1d2327;color:#f0f0f1}'
             . '.container{background:#2c3338;box-shadow:none}'
             . 'p{color:#c3c4c7}'
             . '.notice{background:#3a3524;color:#f0f0f1}'
+            . 'a{color:#72aee6}'
             . '}';
     }
 }

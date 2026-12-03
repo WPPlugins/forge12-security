@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.4
+Stable tag: 3.11.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -14,7 +14,7 @@ Firewall, malware scanner, 2FA and login protection that keeps your visitors' da
 
 **Forge12 Security** is an all-in-one WordPress security plugin built by Forge12 Interactive GmbH in Germany. Firewall, malware and file scanner, login protection with two-factor authentication, hardening and AI crawler control — every module can be switched on and off on its own, so a site runs only the parts it needs.
 
-It is built for sites that have to answer for their visitors' data: IP addresses are stored as hashes, the admin loads no fonts, scripts or images from anybody else, and nothing contacts a third party unless you switch the feature on.
+It is built for sites that have to answer for their visitors' data: IP addresses are stored as hashes (the log keeps only the network part of refused requests, and that can be switched off), the admin loads no fonts, scripts or images from anybody else, and nothing tells a third party about your site or its visitors unless you switch the feature on.
 
 Every feature described below is included and fully functional. Nothing here is
 limited by a licence key, a trial period or a usage quota.
@@ -29,7 +29,7 @@ For agencies and business sites, [Forge12 Security Pro](https://www.forge12.com/
 * **Country blocking and IP ranges** — allow or block by country, and by IPv4/IPv6 range
 * **Tamper-proof audit trail, Slack and Telegram alerts, daily digest**
 * **Remote monitoring, WP-CLI and multisite network management** for looking after many sites
-* **Database snapshots with restore, Google Safe Browsing**, and automatic repair and quarantine instead of a report
+* **Database snapshots with restore**, and automatic repair and quarantine instead of a report
 
 Pro is an add-on: it needs this plugin installed and active, and keeps all of its settings. [Compare Free and Pro](https://www.forge12.com/en/shop/f12-security).
 
@@ -89,7 +89,7 @@ Yes. Pro extends this plugin and needs it installed and active. Removing Pro lea
 
 = Does this plugin work with caching plugins? =
 
-Yes. Forge12 Security operates at the PHP level and is compatible with all major caching plugins. Rate limiting and firewall checks happen before page caching kicks in.
+Yes. Forge12 Security operates at the PHP level and is compatible with all major caching plugins. Its checks run when WordPress loads the plugins. A full-page cache that answers before WordPress starts (advanced-cache.php or rules in .htaccess) serves cached pages without them; requests that reach WordPress, such as logins, forms, REST and admin requests, are always checked.
 
 = Will the custom login URL break my site? =
 
@@ -97,7 +97,7 @@ No. If you forget the custom login URL, you can deactivate the plugin via FTP/fi
 
 = Does this plugin store IP addresses? =
 
-By default, IP addresses are hashed using HMAC-SHA256 and never stored in plain text. Optionally, you can enable AES-256-CBC encrypted storage if you need to identify specific IPs. These options help minimize stored personal data; they do not guarantee GDPR compliance.
+By default, IP addresses are hashed using HMAC-SHA256 and never stored in plain text. Beside refused requests and failed sign-ins the log also keeps the network part of the address (for example 203.0.113.0/24), so reports can say where an attack came from; this can be switched off under Settings, GDPR / Privacy. Optionally, you can enable AES-256-CBC encrypted storage if you need to identify specific IPs. These options help minimize stored personal data; they do not guarantee GDPR compliance.
 
 = Can I use this with other security plugins? =
 
@@ -150,9 +150,10 @@ Yes. Go to Settings > Import / Export. You can export all settings as a JSON fil
 == External Services ==
 
 Everything this plugin does happens on your own server, with the exceptions
-below. None of them runs unless the feature that needs it is switched on; the
-only one that is on out of the box talks to WordPress.org. The plugin's Data
-Protection screen (Security, Privacy) shows which of them are active on your
+below. Two of them are on out of the box: WordPress.org, and the address lists
+the crawler operators publish. Neither sends anything about your site or its
+visitors; every other one runs only once its feature is switched on. The plugin's Data
+Protection screen (Forge12 Security > Data Protection) shows which of them are active on your
 site.
 
 **WordPress.org** — on by default
@@ -224,9 +225,9 @@ Privacy policy: https://silentshield.io/privacy/
 **Forge12 signature service** — off by default
 
 Fetches the current signed malware and firewall rule set twice a day and applies
-it only after its signature checks out. The setup wizard asks first. Sent: the
-plugin version and the number of the rule set already held. If you enter a
-licence key, the key and this site's domain are sent to validate it. Operated by
+it only after its signature checks out. The setup wizard asks first. Sent without a
+licence key: the plugin version and the tag of the rule set already held. With a
+licence key: the key, the tag, and the WordPress version and this site's domain, to validate it. Operated by
 Forge12 Interactive GmbH from Germany.
 Terms: https://www.forge12.com/agb/
 Privacy policy: https://www.forge12.com/datenschutz/
@@ -236,10 +237,21 @@ Privacy policy: https://www.forge12.com/datenschutz/
 The list each crawler operator publishes of its own addresses is
 fetched once a week, so that a real crawler can be told from an impostor. The
 lists come from the operators themselves: Google, Microsoft Bing, OpenAI,
-Anthropic, Perplexity, DuckDuckGo, Apple, Cloudflare, UptimeRobot and Jetpack.
-The request carries the plugin's user agent, which names your site; nothing
-else is sent. While it is switched off, the lists shipped with the plugin are used and
-nothing is fetched. Each operator's own terms and privacy policy apply.
+Anthropic, Perplexity, DuckDuckGo, Apple, UptimeRobot and Jetpack.
+The request carries the plugin's user agent without your site's address;
+nothing else is sent. A setting can add the site address to it, for operators
+who want to know who is fetching. While it is switched off, the lists shipped with the plugin are used and
+nothing is fetched. Each operator's own terms and privacy policy apply:
+
+* Google — Terms: https://policies.google.com/terms — Privacy policy: https://policies.google.com/privacy
+* Microsoft Bing — Terms: https://www.microsoft.com/servicesagreement — Privacy policy: https://privacy.microsoft.com/privacystatement
+* OpenAI — Terms: https://openai.com/policies/terms-of-use — Privacy policy: https://openai.com/policies/privacy-policy
+* Anthropic — Terms: https://www.anthropic.com/legal/consumer-terms — Privacy policy: https://www.anthropic.com/legal/privacy
+* Perplexity — Terms: https://www.perplexity.ai/hub/legal/terms-of-service — Privacy policy: https://www.perplexity.ai/hub/legal/privacy-policy
+* DuckDuckGo — Terms: https://duckduckgo.com/terms — Privacy policy: https://duckduckgo.com/privacy
+* Apple — Terms: https://www.apple.com/legal/internet-services/terms/site.html — Privacy policy: https://www.apple.com/legal/privacy/
+* UptimeRobot — Terms: https://uptimerobot.com/terms/ — Privacy policy: https://uptimerobot.com/privacy/
+* Jetpack (Automattic) — Terms: https://wordpress.com/tos/ — Privacy policy: https://automattic.com/privacy/
 
 == Screenshots ==
 
@@ -259,45 +271,40 @@ nothing is fetched. Each operator's own terms and privacy policy apply.
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
-= 3.11.4 =
-Fewer false alarms: critical is kept for confirmed malware, and you choose how much is reported.
+= 3.11.5 =
+A security release: a full review of the plugin closed gaps in login protection, the firewall, the scanner and the REST interface. Several defaults behave differently; read "Changed" first.
 
-* New: "Report level" under Settings. "Recommended" (the default) keeps critical for confirmed malware, reports files that only look unusual as high, and a changed file with nothing to compare it against as medium. "Everything" reports every finding as before, with nothing left out.
-* Fixed: files that a hosting provider puts in the site root (it-api.php, wp-itapi.php and hidden .ht*.appconfig.php files) and the firewall loader of Wordfence are no longer reported as malware or put on the block list.
-* Fixed: cache and data files that well-known plugins write by design (Borlabs Cookie, WPML, Matomo, MailPoet, Smush, WP Staging, WP Super Cache and others) are no longer reported as executable code in a data folder. They are only expected while the plugin is installed, and the malware scan still reads them.
-* Fixed: after a plugin update, the check compared the new files with the checksums of the version that had just been replaced and reported files that did not match. It now reads the version from the plugin file.
-* Fixed: a path under "Excluded paths" is now respected by File Guard as well. It does not apply to uploads and wp-includes.
-* Fixed: a changed readme.txt, translation or image of this plugin is no longer reported as a modified plugin file.
-* Fixed: files of plugins and themes that an update made outside WordPress had replaced were reported as changed on every scan. They are now recorded again once, when no malware signature is found in them, and the log says which folders and how many files.
-* Fixed: a visitor matched by a network list entry no longer has any part of the visitor hash written to the event log. The log names only the reason.
-
-= 3.11.3 =
-Limiting sessions no longer ends the session you just opened; the weekly report and the attack alert can be sent as a test.
-
-* Fixed: with "Limit sessions" switched on (Hardening), a login ended the very session it had just opened, so users were sent back to the login form and could not sign in. The option now ends the other sessions of the user and keeps the new one.
-* New: on the notification settings, "Send Test Report" and "Send Test Attack Alert" send both mails to the notification address, so you can see how they look. A test starts no pause and tells no other channel. The test email is laid out like the other mails and goes to every address in the list.
-
-= 3.11.2 =
-One question about the attack alert, asked once.
-
-* A site that has no alert address and had said no to the first question is now asked once whether the attack alert may email it. The first question names the attack alert too. Yes sets the address and keeps the findings that are sent at critical only; No is remembered and not asked again. Nothing is asked where an address or another channel is set up, or where the attack alert is switched off.
-
-= 3.11.1 =
-A badge in the header of every page while an attack is going on.
-
-* While far more requests than usual are being turned away (the limit of the attack alert), the strip above every page shows "Attack in progress" with the number, and leads to the log. It appears without a mail address too and goes by itself when the requests stop. It follows the switch of the attack alert.
-* Pro can now send the attack alert to Slack and Telegram as well.
-
-= 3.11.0 =
-A new weekly report, a warning while an attack is going on, and the groundwork for Pro's loader.
-
-* The weekly report is rebuilt so that it shows in every mail program and help desk, without the missing margins and stretched boxes. It lists the 10 addresses turned away most often, the 10 attacks seen most, the 10 failed sign-in names (and whether the user exists), the newest attacks, recently changed files and the updates waiting. Empty sections are left out.
-* New: an email at once when far more requests than usual are being turned away (by default 100 within ten minutes). One mail, then a pause of an hour. It goes to the notification address only. Both numbers are set under Settings, Reports and attack alert.
-* The log now keeps the network part of an address (for example 203.0.113.0/24) beside refused requests and failed sign-ins, so the reports can say where an attack came from on a site that stores addresses only as hashes. It can be switched off under Settings, GDPR / Privacy, and the privacy page lists it.
-* Adding an address to the block list or the trusted list is announced to add-ons. Nothing changes without Forge12 Security Pro 3.10.0.
-
+* Changed: AI crawlers and assistants on the service allowlist (OpenAI, Anthropic, Perplexity, Google, Bing, DuckDuckGo, Apple) are now exempt from the rate limit only. Cloudflare is no longer offered there, and its address list is no longer downloaded: visitors behind Cloudflare are recognised from the list that ships with the plugin. The firewall rules, the Vulnerability Shield and the user API hardening apply to them like to any visitor. Only WordPress.com (Jetpack) and UptimeRobot keep the full exemption.
+* Changed: the address lists of the crawler operators are fetched without your site's address in the user agent. A new setting adds it for operators who want to know who is fetching.
+* Changed: a visitor who leaves the challenge unanswered three times is let through only for ordinary page views, never after a honeypot hit or a forged crawler name. A new setting chooses instead to keep checking or to lock the visitor out for a while.
+* Changed: IPv6 addresses are counted and blocked per /64 network, by the rate limit, the block list and when blocking by hand. Your own address and network can no longer be blocked from the log or from Live Traffic.
+* Changed: Cloudflare's visitor address is trusted only from Cloudflare's own addresses, and X-Real-IP only from proxies listed under Trusted Proxies. If your site sits behind a local proxy that sends only X-Real-IP, a notice in the dashboard names the proxy and adds it to Trusted Proxies with one click. A system cron without the WordPress token now passes the firewall like any other request.
+* Changed: on a multisite network, every settings page and REST route of the plugin needs a network administrator.
+* Changed: HSTS with includeSubDomains is sent only when its own switch is on.
+* Changed: only high and critical findings put a file on the block list automatically. Medium and low ones are reported, except shells, backdoors, uploaders, droppers, miners and hidden code.
+* Fixed: the scheduled file scan could go missing after activation or a reset and then never ran again. It is now planned again on the next request, and the first scan after activation starts half an hour later.
+* Fixed: the hidden login address, the REST route block, the user enumeration block and the Vulnerability Shield could be bypassed with an encoded, doubled or differently cased path. They now compare the path WordPress resolves.
+* Fixed: failed logins are counted per account and atomically, so parallel attempts no longer slip past the limit, and a successful login no longer lifts a lock. Wrong two-factor codes are limited per account, and a recovery code can be used only once.
+* Fixed: the second login step with two-factor authentication now runs the other login checks of WordPress and other plugins.
+* Fixed: SilentShield blocks also apply to REST requests and to the login form, and a missing check token is refused once the script was loaded.
+* Fixed: the firewall rules now see values in JSON and form bodies, a honeypot hit no longer ends the rule check, and the upload check knows .phar, .htaccess and .user.ini.
+* Fixed: learned firewall exceptions apply to a path and are no longer created by a single visitor repeating a request.
+* Fixed: an invalid line in the IP allowlist matched every address. Such lines are now refused when saving.
+* Fixed: quarantine and delete refuse entry points such as wp-config.php and core files that WordPress.org publishes unchanged.
+* Fixed: the file view and the findings export no longer show credentials from wp-config.php, and leave out .env files and database dumps.
+* Fixed: the rule feed's stop switch and expiry date take effect.
+* Fixed: the quarantine and data folders are protected without writing a PHP file, also on Apache 2.4.
+* Fixed: Live Traffic removes secret query parameters before storing them, and CSV exports neutralise cells that a spreadsheet would run as a formula.
+* Fixed: unsubscribing from alert mails asks first and works only by button or one-click, so a link scanner can no longer unsubscribe you.
+* Fixed: personal data export and erasure now cover Live Traffic, help requests and log lines; erasure pseudonymises the log.
+* Fixed: settings export masks all credentials, and an import no longer deletes them.
+* Fixed: deactivating and uninstalling remove all scheduled tasks and the whole uploads protection block.
+* Fixed: on sites where WordPress cron runs rarely, the rate limit table could grow by thousands of rows between two clean-ups. Expired entries are now also removed while requests are counted.
 
 == Upgrade Notice ==
+
+= 3.11.5 =
+Security release. AI crawlers on the service allowlist are now checked by the firewall, IPv6 is blocked per /64, and several protections could be bypassed before. Read the changelog before updating.
 
 = 3.11.4 =
 Fewer false alarms: critical stays for confirmed malware, and you choose how much is reported under Settings. Also fixes a wrong update check and a one-time clean-up of old file changes.
@@ -326,110 +333,6 @@ A false bot claim can no longer leave a visitor in a loop of challenge pages.
 = 3.9.12 =
 A false bot claim now gets a short challenge page instead of a 24-hour block of the address. Fixes visitors of translated pages being shut out.
 
-= 3.9.11 =
-A new "False alarm" action on findings in files, kept apart from "Ignore".
-
-= 3.9.10 =
-Fewer false alarms: access-only .htaccess files, limits-only php.ini files, six malware rules that hit library code, and plugins updated by a remote tool.
-
-= 3.9.9 =
-Update if a plugin file is reported as modified although View differences shows no difference: the check now accepts every hash WordPress.org publishes for a file.
-
-= 3.9.8 =
-The scanner's signature file and changelog no longer look like malware to a web host's virus scanner; detection is unchanged.
-
-= 3.9.7 =
-The outgoing destinations list now shows calls to SilentShield, which were not visible before.
-
-= 3.9.6 =
-Update if scheduled scans, updates checks or reports never run: the plugin now finds broken entries in the WP-Cron schedule and can remove them.
-
-= 3.9.5 =
-Update if scheduled scans or reports never finish: the plugin now names the cron event in the way and the fatal error that ended the run.
-
-= 3.9.4 =
-Update if scheduled scans or reports never run: the plugin now detects a stuck WP-Cron lock and can release it.
-
-= 3.9.3 =
-Update if the hourly check reported the Forge12 Security Pro loader in the uploads folder as executable code: it is released again.
-
-= 3.9.2 =
-The scan no longer calls the Pro firewall loader a backdoor, and the database record window shows the value before it offers to delete it.
-
-= 3.9.1 =
-A database option that reads a request and acts on it is now critical, and database findings can be opened in full, edited and removed.
-
-= 3.9.0 =
-A file the scan finds to be foreign code is now refused when called, and can be released with one click. A dropped file browser is recognised.
-
-= 3.8.6 =
-An add-on can now tell the gate about a second list, and a verified crawler over the rate limit is logged under its own event. Nothing is blocked differently.
-
-= 3.8.4 =
-A scan that is stuck because PHP is out of memory now says so and stops with a clear message instead of pausing for ever.
-
-= 3.8.3 =
-Two more backdoor families are recognised, and unknown scripts among the WordPress core files say why they are reported.
-
-= 3.8.2 =
-A blocked person can ask for the block to be lifted, the reputation list no longer runs out unnoticed, and PHP 8.4 notices are gone.
-
-= 3.8.1 =
-The SilentShield page now points to the registration for the server key. Nothing changes for sites that already have their keys.
-
-= 3.8.0 =
-New optional SilentShield features, all off by default. Nothing is sent or blocked until you switch them on and enter a server key.
-
-= 3.7.18 =
-Tidies up unused table columns and indexes; no settings or records change.
-
-= 3.7.17 =
-A rule changed on the rules page now also reaches add-ons that keep their own copy of the rules.
-
-= 3.7.16 =
-Fixes a fatal error on servers configured to write files over FTP without the FTP extension.
-
-= 3.7.15 =
-Switches installations that received updates from forge12.com over to WordPress.org. All settings and records are kept.
-
-= 3.7.14 =
-Scan steps that could not be switched off can be now, saving on one screen no longer undoes changes made on another, and findings are emailed once instead of on every check.
-
-= 3.7.13 =
-Expired licenses from before 26 September 2026 keep their Pro features, and an unreachable license server no longer switches Pro off.
-
-= 3.7.12 =
-Each firewall rule counts once again, and images, video and audio served through WordPress are no longer refused as SQL injection.
-
-= 3.7.11 =
-The block page prints its stylesheet through WordPress instead of its own style tag. No visible change.
-
-= 3.7.10 =
-Alerts reach channels other than email, such as Slack or Telegram in Forge12 Security Pro, even when no email address is set.
-
-= 3.7.9 =
-Old quarantine and backup folders keep their access rules until every file has moved, and a failed step leaves the file in place.
-
-= 3.7.8 =
-Quarantine and backup folders from versions before 3.4.6 move out of wp-content into the encrypted store under uploads.
-
-= 3.7.7 =
-Extended Protection, file repair, restoring from quarantine and the site-root .htaccess rules are now part of Forge12 Security Pro. Without Pro they are removed cleanly; scanning, quarantine and deleting stay.
-= 3.7.5 =
-Security hardening for 2FA, REST and filesystem actions, plus encrypted quarantine with direct browser controls for cleaning malware findings.
-
-= 3.7.4 =
-A long scan no longer looks stuck or stands still for hours after the server ends one of its steps, and a running scan can now be stopped.
-
-= 3.7.3 =
-The custom login address had no effect on a WordPress in a subdirectory, and wp-admin was never actually refused for anonymous visitors. Both hold now. Every file check also covers a wp-content kept outside the WordPress folder.
-
-= 3.7.2 =
-A path in "Excluded paths" was read by the malware scanner and by nothing else, so a directory you excluded kept producing findings and alert mail. Every file check honours the list now, and there is a page for it under Security with the places your scans keep reporting.
-
-= 3.6.0 =
-A blocked search engine used to be answered 403, which removes your pages from Google. Verified crawlers now get 429 instead, and a block older than two days stops applying to them. Also fixes this plugin's own screens rate-limiting an administrator like a stranger since 3.5.6.
-
 == Other Notes ==
 
 = Key Features =
@@ -455,7 +358,7 @@ A blocked search engine used to be answered 403, which removes your pages from G
 
 * Holds a known-vulnerable plugin shut until its update arrives
 * The unauthenticated endpoints of a plugin with a published, unpatched vulnerability stop answering — the plugin’s own code is never touched
-* Closes the window between disclosure and update: the weighted median from publication to mass exploitation is five hours, and 46 % of vulnerabilities are still unpatched on the day they are published
+* Closes the window between the publication of a vulnerability and the update that fixes it, the time in which most mass exploitation happens
 
 **AI Crawler Detection**
 
@@ -575,7 +478,7 @@ A blocked search engine used to be answered 403, which removes your pages from G
 
 **Data Protection**
 
-* IP anonymization via HMAC-SHA256 (no plain IPs stored)
+* IP anonymization via HMAC-SHA256 (no plain IPs stored; the /24 network part of refused requests can be kept for reports, or switched off)
 * Optional AES-256-CBC encrypted IP storage
 * WordPress privacy exporter integration
 * WordPress privacy eraser integration

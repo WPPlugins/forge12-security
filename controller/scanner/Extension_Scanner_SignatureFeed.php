@@ -129,12 +129,17 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
      */
     public function on_init(): void
     {
-        // The rules are handed to the scanner and the firewall whether or not
-        // the feed is currently licensed: what was legitimately taken on stays
-        // until it expires. Only fetching new ones needs a licence.
+        // The rules are handed to the scanner whether or not the feed is
+        // currently licensed: what was legitimately taken on stays until it
+        // expires. Only fetching new ones needs a licence. add_feed_signatures()
+        // itself checks the switch and the expiry date (F12S-30).
         add_filter('forge12_security/scanner/signatures', [$this, 'add_feed_signatures']);
 
         add_action(self::CRON_HOOK, [$this, 'fetch']);
+
+        // The switch takes effect when it is saved: the firewall reads its
+        // rules from the table, not from the filter above.
+        add_action('update_option_f12_security_settings', [$this, 'on_settings_saved'], 10, 2);
 
         if (!$this->feed_enabled()) {
             return;
@@ -163,8 +168,147 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
         $settings = Forge12_Security::getInstance()->get_settings();
 
         // The kill switch. Somebody who suspects a bad rule set turns this off
-        // and is back on the shipped signatures with the next page load.
+        // and is back on the shipped signatures with the next page load: the
+        // scanner filter asks this, and saving the switch withdraws the
+        // firewall rules (see on_settings_saved()).
         return !empty($settings['signature_feed_enabled']);
+    }
+
+    /**
+     * Is the rule set that was taken on still within its expiry date?
+     *
+     * A snapshot without a readable expiry date counts as expired: every one
+     * this class accepts carries one, so a missing date means the state is not
+     * what this class wrote.
+     *
+     * @return bool
+     * @since  3.11.5
+     */
+    public function is_fresh(): bool
+    {
+        $expires = $this->expires_at();
+
+        return null !== $expires && $expires > time();
+    }
+
+    /**
+     * The expiry date of the rule set taken on, as a timestamp.
+     *
+     * @return int|null Null when none is recorded or it cannot be read.
+     */
+    private function expires_at(): ?int
+    {
+        $meta = $this->status();
+        $raw = (string) ($meta['expires'] ?? '');
+
+        if ('' === $raw) {
+            return null;
+        }
+
+        $expires = strtotime($raw);
+
+        return false === $expires ? null : $expires;
+    }
+
+    /**
+     * Withdraw the feed when its switch is saved as off.
+     *
+     * @param mixed $old_value The settings before the save.
+     * @param mixed $value     The settings after it.
+     * @return void
+     * @since  3.11.5
+     */
+    public function on_settings_saved($old_value, $value): void
+    {
+        if (is_array($value) && !empty($value['signature_feed_enabled'])) {
+            return;
+        }
+
+        wp_clear_scheduled_hook(self::CRON_HOOK);
+
+        if ($this->holds_rules()) {
+            $this->withdraw('disabled');
+        }
+    }
+
+    /**
+     * Is anything from the feed still in force?
+     *
+     * @return bool
+     */
+    private function holds_rules(): bool
+    {
+        if (false !== get_option(self::OPT_RULES, false)) {
+            return true;
+        }
+
+        $model = new Model_FirewallRule(Forge12_Security::getInstance());
+
+        return [] !== (array) $model->find(['rule_group' => 'feed']);
+    }
+
+    /**
+     * Take everything the feed brought out of force.
+     *
+     * The scanner signatures and the firewall rules of the group "feed" go;
+     * the ETag goes with them, because with it the next fetch would be told
+     * "304, nothing new" and the rules would never come back. The sequence
+     * number stays — rollback protection does not end with a withdrawal.
+     *
+     * @param string $reason 'disabled' or 'expired'.
+     * @return void
+     * @since  3.11.5
+     */
+    private function withdraw(string $reason): void
+    {
+        delete_option(self::OPT_RULES);
+        delete_option(self::OPT_ETAG);
+
+        // With an empty set the sync removes every feed row, hands an
+        // operator's "off" on to the rule of the same name, and tells Pro's
+        // loader to write its copy again.
+        $this->sync_waf_rules([]);
+
+        $meta = $this->status();
+        $meta['rules'] = 0;
+        $meta['withdrawn'] = $reason;
+        $meta['withdrawn_at'] = current_time('mysql', true);
+        update_option(self::OPT_META, $meta, false);
+
+        do_action(
+            'forge12_security/log',
+            'feed_withdrawn',
+            'expired' === $reason
+                ? __('The rule feed expired and was withdrawn. The scanner and the firewall are back on the rules shipped with the plugin.', 'forge12-security')
+                : __('The rule feed was switched off and withdrawn. The scanner and the firewall are back on the rules shipped with the plugin.', 'forge12-security'),
+            'warning'
+        );
+    }
+
+    /**
+     * What the screen should say about the state of the feed, if anything.
+     *
+     * @return string Empty when there is nothing to point out.
+     * @since  3.11.5
+     */
+    public function notice(): string
+    {
+        $meta = $this->status();
+        $expires = $this->expires_at();
+
+        if ('expired' === ($meta['withdrawn'] ?? '') || (null !== $expires && $expires <= time())) {
+            return sprintf(
+                /* translators: %s: date the rule feed expired */
+                __('The rule feed expired on %s and is no longer in force. The scanner and the firewall use the rules shipped with the plugin until a fresh rule set arrives.', 'forge12-security'),
+                null !== $expires ? wp_date(get_option('date_format'), $expires) : '?'
+            );
+        }
+
+        if ('disabled' === ($meta['withdrawn'] ?? '')) {
+            return __('The rule feed is switched off. The scanner and the firewall use the rules shipped with the plugin.', 'forge12-security');
+        }
+
+        return '';
     }
 
     /**
@@ -201,7 +345,19 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
      */
     public function fetch(): array
     {
+        // Before anything else, and whatever the fetch below brings: a rule
+        // set past its expiry date is withdrawn here. A feed nobody maintains
+        // any more is exactly the one whose server stops answering, so this
+        // must not wait for a successful download.
+        if (null !== $this->expires_at() && !$this->is_fresh() && $this->holds_rules()) {
+            $this->withdraw('expired');
+        }
+
         if (!$this->feed_enabled()) {
+            if ($this->holds_rules()) {
+                $this->withdraw('disabled');
+            }
+
             return $this->outcome('skipped', __('The rule feed is switched off.', 'forge12-security'));
         }
 
@@ -238,10 +394,21 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
             $headers['If-None-Match'] = $etag;
         }
 
-        $response = wp_remote_get(self::FEED_URL . self::FEED_SLUG, [
+        $args = [
             'timeout' => 15,
             'headers' => $headers,
-        ]);
+        ];
+
+        // Without a key the request names the plugin and its version, not the
+        // site: WordPress' default User-Agent carries home_url(), and nothing
+        // about the site is needed for the delayed channel. With a key the
+        // default stays, so the validation on the service's side keeps the
+        // site address it has always received with the key.
+        if ('' === $key) {
+            $args['user-agent'] = 'forge12-security/' . F12_SECURITY_VERSION;
+        }
+
+        $response = wp_remote_get(self::FEED_URL . self::FEED_SLUG, $args);
 
         if (is_wp_error($response)) {
             set_transient('f12sec_feed_backoff', 1, HOUR_IN_SECONDS);
@@ -310,9 +477,12 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
         ]);
 
         return $this->outcome('applied', sprintf(
-            /* translators: 1: number of rules taken on, 2: number refused */
-            __('%1$d rules taken on, %2$d refused.', 'forge12-security'),
-            $applied['accepted'],
+            /* translators: %d: number of rules taken on */
+            _n('%d rule taken on.', '%d rules taken on.', (int) $applied['accepted'], 'forge12-security'),
+            $applied['accepted']
+        ) . ' ' . sprintf(
+            /* translators: %d: number of rules refused */
+            _n('%d rule refused.', '%d rules refused.', (int) $applied['refused'], 'forge12-security'),
             $applied['refused']
         ));
     }
@@ -367,11 +537,13 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
         }
 
         // 2. Pinned key?
-        if (!isset(self::FEED_PUBLIC_KEYS[$envelope['key_id']])) {
+        $pinned = $this->public_keys();
+
+        if (!isset($pinned[$envelope['key_id']]) || !is_string($pinned[$envelope['key_id']])) {
             return $this->refuse("key_id '" . $envelope['key_id'] . "' is not pinned");
         }
 
-        $public_key = base64_decode(self::FEED_PUBLIC_KEYS[$envelope['key_id']], true);
+        $public_key = base64_decode($pinned[$envelope['key_id']], true);
 
         if (false === $public_key || SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES !== strlen($public_key)) {
             return $this->refuse('the pinned key is not a valid Ed25519 public key');
@@ -429,6 +601,34 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
         }
 
         return $payload;
+    }
+
+    /**
+     * The keys verify() accepts a signature from.
+     *
+     * On a site this is the pinned list and nothing else: no filter is asked,
+     * so no other plugin can slip in a key of its own and have arbitrary
+     * patterns accepted as signed. Only the test suite, which defines
+     * F12_SECURITY_TESTING in its bootstrap, may add or replace keys — so the
+     * tests can sign a fresh feed at run time instead of depending on a
+     * fixture that expires.
+     *
+     * @return array<string, string> key_id => base64 Ed25519 public key.
+     * @since  3.11.6
+     */
+    private function public_keys(): array
+    {
+        $keys = self::FEED_PUBLIC_KEYS;
+
+        if (defined('F12_SECURITY_TESTING') && true === F12_SECURITY_TESTING) {
+            $filtered = apply_filters('forge12_security/scanner/feed_public_keys', $keys);
+
+            if (is_array($filtered)) {
+                $keys = $filtered;
+            }
+        }
+
+        return $keys;
     }
 
     /**
@@ -714,6 +914,12 @@ class Extension_Scanner_SignatureFeed extends BaseControllerComponent
      */
     public function add_feed_signatures(array $signatures): array
     {
+        // The kill switch and the expiry date, checked where the rules are
+        // read. Until F12S-30 this filter answered regardless of both.
+        if (!$this->feed_enabled() || !$this->is_fresh()) {
+            return $signatures;
+        }
+
         $rules = get_option(self::OPT_RULES, []);
 
         if (!is_array($rules) || [] === $rules) {

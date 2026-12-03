@@ -45,14 +45,37 @@ class Extension_Hardening_Uploads extends BaseControllerComponent
      */
     public function filter_upload_mimes(array $mimes): array
     {
-        // Remove potentially dangerous file types
-        $dangerous = ['php', 'phtml', 'php3', 'php4', 'php5', 'phps', 'exe', 'bat', 'cmd', 'sh', 'cgi', 'pl'];
+        $other = ['exe', 'bat', 'cmd', 'sh', 'cgi', 'pl'];
 
-        foreach ($dangerous as $ext) {
-            unset($mimes[$ext]);
+        // A key may name several extensions ("jpg|jpeg|jpe"); one dangerous
+        // extension in it is enough to drop the entry.
+        foreach (array_keys($mimes) as $key) {
+            foreach (explode('|', (string) $key) as $ext) {
+                if (self::runs_as_php($ext) || in_array(strtolower($ext), $other, true)) {
+                    unset($mimes[$key]);
+                    break;
+                }
+            }
         }
 
         return $mimes;
+    }
+
+    /**
+     * Whether a web server may hand a file with this extension to PHP.
+     *
+     * .php with or without a version digit, .phtml, .pht, .phar, .phps — the
+     * set Debian's Apache handler (`\.ph(ar|p|tml)$`) and the versioned
+     * handlers of other setups cover. The same set the uploads .htaccess
+     * denies (F12S-52).
+     *
+     * @param string $ext One extension, without the dot.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function runs_as_php(string $ext): bool
+    {
+        return 1 === preg_match('/^(?:php[0-9]*|phtml|pht|phar|phps)$/i', $ext);
     }
 
     /**
@@ -81,9 +104,9 @@ class Extension_Hardening_Uploads extends BaseControllerComponent
         $parts = explode('.', $filename);
 
         if (count($parts) > 2) {
-            $dangerous_ext = ['php', 'phtml', 'exe', 'sh', 'bat', 'cmd', 'cgi'];
+            $dangerous_ext = ['exe', 'sh', 'bat', 'cmd', 'cgi'];
             foreach ($parts as $part) {
-                if (in_array(strtolower($part), $dangerous_ext)) {
+                if (self::runs_as_php($part) || in_array(strtolower($part), $dangerous_ext, true)) {
                     $data['ext'] = false;
                     $data['type'] = false;
 

@@ -39,11 +39,11 @@ final class TrustedProxies
     /** Setting holding the operator's own proxy addresses, one per line. */
     public const OPTION = 'firewall_trusted_proxies';
 
-    /** Feeds in data/bot-ip-ranges.json that make up the shipped preset. */
-    private const PRESET_FEEDS = ['cloudflare', 'cloudflare-v6'];
-
     /** @var array<int, string>|null Memoized list for the current request. */
     private static ?array $ranges = null;
+
+    /** @var array<int, string>|null Memoized Cloudflare ranges for the current request. */
+    private static ?array $cloudflare = null;
 
     /**
      * Every trusted range: the shipped preset plus whatever the operator added.
@@ -75,13 +75,39 @@ final class TrustedProxies
          */
         $ranges = (array) apply_filters('forge12_security/firewall/trusted_proxies', $ranges);
 
-        self::$ranges = array_values(array_unique(array_filter(array_map('strval', $ranges))));
+        // An entry that is neither an address nor a well-formed block is
+        // skipped. It must never widen into "everybody": a forwarding header
+        // believed from anywhere is an address anybody can choose.
+        $ranges = array_filter(array_map('trim', array_map('strval', $ranges)), [self::class, 'is_valid_entry']);
+
+        self::$ranges = array_values(array_unique($ranges));
 
         return self::$ranges;
     }
 
     /**
+     * Whether a line of an address list is an address or a well-formed block.
+     *
+     * @param string $entry One line, trimmed.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function is_valid_entry(string $entry): bool
+    {
+        if (false !== strpos($entry, '/')) {
+            return BotVerification::is_valid_cidr($entry);
+        }
+
+        return (bool) filter_var($entry, FILTER_VALIDATE_IP);
+    }
+
+    /**
      * The ranges the operator typed in, one per line.
+     *
+     * Split on any whitespace as well as on line breaks and commas: the
+     * settings endpoint stores this field through sanitize_text_field(), which
+     * joins the lines with a single space, and a list of two proxies then
+     * became one entry that matched nothing.
      *
      * @return array<int, string>
      * @since  3.5.7
@@ -95,48 +121,93 @@ final class TrustedProxies
             return [];
         }
 
-        $lines = preg_split('/[\r\n,]+/', $raw) ?: [];
+        // A comment runs to the end of its line, so it is removed before the
+        // lines are split further.
+        $raw   = (string) preg_replace('/#[^\r\n]*/', '', $raw);
+        $lines = preg_split('/[\s,]+/', $raw) ?: [];
 
         return array_values(array_filter(array_map('trim', $lines), static function (string $line): bool {
-            return '' !== $line && 0 !== strpos($line, '#');
+            return '' !== $line;
         }));
     }
 
     /**
-     * Cloudflare's published ranges, as imported into the shipped data file.
+     * Cloudflare's published ranges, from the list shipped in data/.
      *
-     * Read from the same file the bot verification uses, so one import keeps
-     * both current. A missing file is not fatal: the list is then whatever the
-     * operator configured, which is the honest answer rather than a guess.
+     * A missing file is not fatal: the list is then whatever the operator
+     * configured, which is the honest answer rather than a guess.
      *
      * @return array<int, string>
      * @since  3.5.7
      */
     private static function preset(): array
     {
-        $file = F12_SECURITY_DIR . 'data/bot-ip-ranges.json';
-
-        if (!file_exists($file)) {
-            return [];
+        if (null !== self::$cloudflare) {
+            return self::$cloudflare;
         }
 
-        $data = json_decode((string) file_get_contents($file), true);
+        $file = F12_SECURITY_DIR . 'data/cloudflare-ip-ranges.php';
+        $data = file_exists($file) ? require $file : [];
+        $out  = [];
 
-        if (!is_array($data) || empty($data['feeds'])) {
-            return [];
-        }
-
-        $out = [];
-
-        foreach (self::PRESET_FEEDS as $feed) {
-            foreach ((array) ($data['feeds'][$feed]['prefixes'] ?? []) as $prefix) {
-                if (is_string($prefix) && '' !== $prefix) {
+        foreach (['v4', 'v6'] as $family) {
+            foreach ((array) ($data[$family] ?? []) as $prefix) {
+                if (is_string($prefix) && BotVerification::is_valid_cidr($prefix)) {
                     $out[] = $prefix;
                 }
             }
         }
 
+        self::$cloudflare = $out;
+
         return $out;
+    }
+
+    /**
+     * Whether the connection comes from Cloudflare's edge.
+     *
+     * Asked separately from {@see self::contains()}, because only Cloudflare
+     * writes CF-Connecting-IP. A proxy on this host or one the operator entered
+     * forwards whatever the client put there, and believing the header from
+     * them let any visitor choose his address. Deliberately not open to the
+     * filter: a hosting company's balancer is a proxy, not Cloudflare.
+     *
+     * @param string $ip The connection address.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function is_cloudflare(string $ip): bool
+    {
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        foreach (self::preset() as $cidr) {
+            if (BotVerification::ip_in_cidr($ip, $cidr)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the connection comes from a proxy somebody entered.
+     *
+     * The operator's own list or an add-on through the filter, not the
+     * Cloudflare preset and not merely a private address. Only such a proxy is
+     * believed when it names the visitor in X-Real-IP: that header has no list
+     * to read from the right, so it is exactly what the client sent unless the
+     * proxy in front overwrites it, and only somebody who entered the proxy
+     * can know that it does.
+     *
+     * @param string $ip The connection address.
+     * @return bool
+     * @since  3.11.5
+     */
+    public static function is_entered(string $ip): bool
+    {
+        return self::contains($ip) && !self::is_cloudflare($ip);
     }
 
     /**
@@ -197,6 +268,7 @@ final class TrustedProxies
     public static function flush(): void
     {
         self::$ranges = null;
+        self::$cloudflare = null;
         self::$ignored = null;
     }
 
@@ -271,9 +343,17 @@ final class TrustedProxies
             ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])))
             : '';
 
-        // Only a public, untrusted peer is news. A private one is a proxy on
-        // this host and its header is believed already.
-        if (!self::is_public($remote) || self::contains($remote)) {
+        // A public, untrusted peer is news. A private one is a proxy on this
+        // host, and its X-Forwarded-For is believed already. Its X-Real-IP and
+        // CF-Connecting-IP are not (since 3.11.5): a proxy that sends only one
+        // of those therefore collapses every visitor onto its own address, and
+        // that has to be visible where the proxy can be entered.
+        if (self::contains($remote) || !filter_var($remote, FILTER_VALIDATE_IP)) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- presence check only; the value is never read here.
+        if (!self::is_public($remote) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
             return;
         }
 
@@ -303,6 +383,258 @@ final class TrustedProxies
 
         update_option(self::OPTION_IGNORED, $seen, false);
         self::$ignored = $seen;
+    }
+
+    /**
+     * Option holding the local proxies that name visitors only in X-Real-IP.
+     *
+     * Shape: {<peer address>: {detected, last_seen: UTC datetime, dismissed: bool}}, at
+     * most MAX_REAL_IP_PEERS entries. A list rather than one address, because
+     * one host often has several such peers that take turns (127.0.0.1 and ::1,
+     * or several containers): with a single slot they overwrote each other on
+     * every request and undid a dismissal. Not autoloaded: it is read on admin
+     * screens and, behind such a proxy, once per request on `init`.
+     */
+    public const OPTION_REAL_IP_PEER = 'f12sec_real_ip_proxy';
+
+    /**
+     * How many such proxies are remembered. A full list takes a new one only
+     * by giving up a sighting older than REAL_IP_PEER_STALE_AFTER.
+     */
+    private const MAX_REAL_IP_PEERS = 5;
+
+    /**
+     * Age of a sighting after which it may give way to a new proxy, in seconds.
+     * Container addresses change on every redeploy; without this the list was
+     * full after five redeploys and a real new proxy was never reported again.
+     */
+    private const REAL_IP_PEER_STALE_AFTER = 30 * DAY_IN_SECONDS;
+
+    /** How old `last_seen` must be before a new sighting refreshes it, in seconds. */
+    private const REAL_IP_PEER_REFRESH_AFTER = DAY_IN_SECONDS;
+
+    /**
+     * The local proxy of this request, when it names the visitor only in X-Real-IP.
+     *
+     * The case 3.11.5 broke on upgrade: nginx or a container proxy on this host
+     * or network (private or loopback peer) that sets X-Real-IP to a public
+     * address and sends no X-Forwarded-For. X-Real-IP is believed only from an
+     * entered proxy, so until the operator enters it every visitor carries the
+     * proxy's own address. Nothing here changes that rule; it only recognises
+     * the situation so the operator can decide.
+     *
+     * @return string The peer address, or an empty string when the request is not that case.
+     * @since  3.11.5
+     */
+    public static function real_ip_only_peer_of_request(): string
+    {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized, WordPress.Security.ValidatedSanitizedInput.MissingUnslash -- presence check only; the value is never read here.
+        if (empty($_SERVER['HTTP_X_REAL_IP']) || !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+            return '';
+        }
+
+        $remote = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+
+        if (!filter_var($remote, FILTER_VALIDATE_IP) || self::is_public($remote) || self::contains($remote)) {
+            return '';
+        }
+
+        $real = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_X_REAL_IP'])));
+
+        // A private X-Real-IP names nobody from outside; a collapse onto the
+        // proxy is then not what is happening.
+        if (!self::is_public($real)) {
+            return '';
+        }
+
+        return $remote;
+    }
+
+    /**
+     * Remember a local proxy that names visitors only in X-Real-IP.
+     *
+     * Runs on `init`, like {@see self::note_ignored_forwarder()}. Behind such a
+     * proxy every request looks the same, so the option is written only when a
+     * proxy is seen for the first time, and to refresh its last sighting at
+     * most once a day. Proxies that take turns are each
+     * remembered once and cause no further writes that day; a dismissal stays with its
+     * proxy. A full list takes a new proxy only in place of its oldest
+     * sighting, and only if that is older than REAL_IP_PEER_STALE_AFTER
+     * (dismissed ones included); otherwise nothing is written, so even many
+     * alternating peers cannot turn this into a write per request.
+     *
+     * The read behind such a proxy is one get_option() per request. A transient
+     * as a throttle would cost the same read, so there is none.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    public static function note_real_ip_only_proxy(): void
+    {
+        $peer = self::real_ip_only_peer_of_request();
+
+        if ('' === $peer) {
+            return;
+        }
+
+        $seen = self::real_ip_only_proxies();
+
+        $now = gmdate('Y-m-d H:i:s');
+
+        if (isset($seen[$peer])) {
+            // Keep the last sighting current, so a proxy still in use is not
+            // given up for a new one. At most one write a day per proxy.
+            if (self::last_sighting($seen[$peer]) >= time() - self::REAL_IP_PEER_REFRESH_AFTER) {
+                return;
+            }
+
+            $seen[$peer]['last_seen'] = $now;
+            update_option(self::OPTION_REAL_IP_PEER, $seen, false);
+
+            return;
+        }
+
+        if (count($seen) >= self::MAX_REAL_IP_PEERS) {
+            $oldest = self::oldest_stale_real_ip_peer($seen);
+
+            if ('' === $oldest) {
+                return;
+            }
+
+            unset($seen[$oldest]);
+        }
+
+        $seen[$peer] = ['detected' => $now, 'last_seen' => $now, 'dismissed' => false];
+
+        update_option(self::OPTION_REAL_IP_PEER, $seen, false);
+    }
+
+    /**
+     * When a remembered proxy was last seen, as a Unix timestamp.
+     *
+     * Uses `last_seen`, falling back to `detected` for entries written before
+     * that field existed. No readable date gives 0, the oldest of all.
+     *
+     * @param array{detected: string, last_seen?: string, dismissed: bool} $meta One remembered proxy.
+     * @return int Unix timestamp, or 0.
+     * @since  3.11.5
+     */
+    private static function last_sighting(array $meta): int
+    {
+        foreach ([$meta['last_seen'] ?? '', $meta['detected']] as $date) {
+            if ('' === $date) {
+                continue;
+            }
+
+            $at = strtotime($date . ' UTC');
+
+            if (false !== $at) {
+                return $at;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * The remembered proxy with the oldest last sighting, if that is stale.
+     *
+     * @param array<string, array{detected: string, last_seen: string, dismissed: bool}> $seen The remembered proxies.
+     * @return string The proxy address, or an empty string when no sighting is stale.
+     * @since  3.11.5
+     */
+    private static function oldest_stale_real_ip_peer(array $seen): string
+    {
+        $cutoff = time() - self::REAL_IP_PEER_STALE_AFTER;
+        $oldest = '';
+        $when   = PHP_INT_MAX;
+
+        foreach ($seen as $peer => $meta) {
+            $at = self::last_sighting($meta);
+
+            if ($at < $cutoff && $at < $when) {
+                $oldest = (string) $peer;
+                $when   = $at;
+            }
+        }
+
+        return $oldest;
+    }
+
+    /**
+     * The remembered local proxies that name visitors only in X-Real-IP.
+     *
+     * @return array<string, array{detected: string, last_seen: string, dismissed: bool}> Keyed by proxy address.
+     * @since  3.11.5
+     */
+    public static function real_ip_only_proxies(): array
+    {
+        $stored = get_option(self::OPTION_REAL_IP_PEER, []);
+        $out    = [];
+
+        if (!is_array($stored)) {
+            return $out;
+        }
+
+        foreach ($stored as $peer => $meta) {
+            if (!is_string($peer) || !filter_var($peer, FILTER_VALIDATE_IP) || !is_array($meta)) {
+                continue;
+            }
+
+            $out[$peer] = [
+                'detected'  => (string) ($meta['detected'] ?? ''),
+                'last_seen' => (string) ($meta['last_seen'] ?? ''),
+                'dismissed' => !empty($meta['dismissed']),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Hide the notice for one remembered proxy. The others keep theirs.
+     *
+     * @param string $peer The proxy address.
+     * @return bool True when the proxy was remembered and is now dismissed.
+     * @since  3.11.5
+     */
+    public static function dismiss_real_ip_only_proxy(string $peer): bool
+    {
+        $seen = self::real_ip_only_proxies();
+
+        if (!isset($seen[$peer])) {
+            return false;
+        }
+
+        $seen[$peer]['dismissed'] = true;
+        update_option(self::OPTION_REAL_IP_PEER, $seen, false);
+
+        return true;
+    }
+
+    /**
+     * Forget one remembered proxy, once it is trusted.
+     *
+     * @param string $peer The proxy address.
+     * @return void
+     * @since  3.11.5
+     */
+    public static function forget_real_ip_only_proxy(string $peer): void
+    {
+        $seen = self::real_ip_only_proxies();
+
+        if (!isset($seen[$peer])) {
+            return;
+        }
+
+        unset($seen[$peer]);
+
+        if ([] === $seen) {
+            delete_option(self::OPTION_REAL_IP_PEER);
+            return;
+        }
+
+        update_option(self::OPTION_REAL_IP_PEER, $seen, false);
     }
 
     /**

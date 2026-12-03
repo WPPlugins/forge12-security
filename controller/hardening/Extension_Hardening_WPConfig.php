@@ -40,6 +40,10 @@ class Extension_Hardening_WPConfig extends BaseControllerComponent
 
         if (!empty($settings['hardening_disable_xmlrpc'])) {
             add_filter('xmlrpc_enabled', '__return_false');
+            // xmlrpc_enabled only covers methods that need a login.
+            // pingback.ping and system.multicall stay callable without one
+            // unless they are taken out of the method list (F12S-53).
+            add_filter('xmlrpc_methods', [$this, 'strip_xmlrpc_methods']);
             add_filter('wp_headers', function ($headers) {
                 unset($headers['X-Pingback']);
                 return $headers;
@@ -90,6 +94,38 @@ class Extension_Hardening_WPConfig extends BaseControllerComponent
         // Remove WordPress version from head and feeds
         remove_action('wp_head', 'wp_generator');
         add_filter('the_generator', '__return_empty_string');
+    }
+
+    /**
+     * Remove the anonymous XML-RPC methods while XML-RPC is switched off.
+     *
+     * Only pingback.ping, pingback.extensions.getPingbacks and
+     * system.multicall: those answer without a login, the rest of core's
+     * methods are already closed by xmlrpc_enabled. Everything else stays —
+     * the setting is on by default, and an integration that brings its own
+     * methods (Jetpack and the like) must not stop working without a word.
+     *
+     * The parameter is untyped on purpose: another plugin on the same filter
+     * may hand over something other than an array, and a TypeError here would
+     * take xmlrpc.php down with a fatal.
+     *
+     * @param mixed $methods The methods WordPress would offer.
+     * @return mixed The methods without the three above; anything else unchanged.
+     * @since  3.11.5
+     */
+    public function strip_xmlrpc_methods($methods)
+    {
+        if (!is_array($methods)) {
+            return $methods;
+        }
+
+        unset(
+            $methods['pingback.ping'],
+            $methods['pingback.extensions.getPingbacks'],
+            $methods['system.multicall']
+        );
+
+        return $methods;
     }
 
     /**

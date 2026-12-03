@@ -133,7 +133,17 @@ abstract class BaseApp extends BaseObject
 
         // Still nothing: there is no catalogue for this locale and there never
         // will be. Record that, so no later __() has to go looking again.
+        //
+        // This writes one entry of the core global $l10n, for this plugin's
+        // own text domain only, and only with the empty catalogue WordPress
+        // itself uses for "no translation" (get_translations_for_domain()
+        // hands out the same NOOP_Translations). No other domain is touched,
+        // nothing is overwritten (guarded by isset above), and the output of
+        // every __() call is identical with and without it. WordPress has no
+        // API for "this domain has no catalogue in this locale"; without the
+        // entry each early __() call logs a notice (EarlyTranslationTest).
         if (!isset($l10n[$domain]) && class_exists('NOOP_Translations')) {
+            // phpcs:ignore WordPress.WP.GlobalVariablesOverride.Prohibited -- adds the empty catalogue for this plugin's own domain only, see above.
             $l10n[$domain] = new \NOOP_Translations();
         }
     }

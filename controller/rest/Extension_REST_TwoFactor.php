@@ -196,7 +196,7 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -229,6 +229,46 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
     }
 
     /**
+     * Whether the login actually asks for a second factor on this site.
+     *
+     * Only the login hooks hang off `module_2fa`. The enrolment routes used to
+     * ignore it, so with the module off — the default on a fresh install —
+     * somebody could set up a factor, read "Enabled", and then sign in with
+     * the password alone. The routes ask this before they promise anything.
+     *
+     * @return bool
+     * @since  3.11.5
+     */
+    private function is_module_on(): bool
+    {
+        $settings = Forge12_Security::getInstance()->get_settings();
+
+        return !empty($settings['module_2fa']);
+    }
+
+    /**
+     * The refusal sent while the module is off.
+     *
+     * 409 rather than 403: the account may do this, the site is just not in a
+     * state where it would mean anything.
+     *
+     * A WP_Error, so the answer has the shape of every other refusal of the
+     * REST API: `code` and `message` at the top, as the screen reads them,
+     * and the status in `data`.
+     *
+     * @return \WP_Error
+     * @since  3.11.5
+     */
+    private function module_off_error(): \WP_Error
+    {
+        return new \WP_Error(
+            'f12_2fa_module_off',
+            __('Two-factor authentication is switched off on this site, so the login would not ask for a code. An administrator has to switch it on under Forge12 Security > Dashboard > Security Modules first.', 'forge12-security'),
+            ['status' => 409]
+        );
+    }
+
+    /**
      * Retrieve the 2FA extension from the auth controller.
      *
      * @return Extension_Auth_TwoFactor|null The 2FA extension instance or null.
@@ -258,10 +298,10 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
      * Generates a new secret, the otpauth:// URI the SPA renders the QR code from, and recovery codes.
      *
      * @param \WP_REST_Request $request The REST request object.
-     * @return \WP_REST_Response The secret, the otpauth URI and the recovery codes, or an error.
+     * @return \WP_REST_Response|\WP_Error The secret, the otpauth URI and the recovery codes, or an error.
      * @since  3.0.0
      */
-    public function setup(\WP_REST_Request $request): \WP_REST_Response
+    public function setup(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
     {
         $extension = $this->get_2fa_extension();
 
@@ -270,6 +310,10 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
                 ['message' => __('Two-factor authentication module is not available.', 'forge12-security')],
                 503
             );
+        }
+
+        if (!$this->is_module_on()) {
+            return $this->module_off_error();
         }
 
         $user_id = get_current_user_id();
@@ -283,10 +327,11 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
         //
         // Re-enrolment stays possible; it just has to be asked for.
         if (!$request->get_param('force') && $this->is_enabled_for($user_id)) {
-            return new \WP_REST_Response([
-                'code'    => 'f12_2fa_already_enabled',
-                'message' => __('Two-factor authentication is already active for this account. Setting it up again replaces the current secret and switches protection off until the new one is confirmed.', 'forge12-security'),
-            ], 409);
+            return new \WP_Error(
+                'f12_2fa_already_enabled',
+                __('Two-factor authentication is already active for this account. Setting it up again replaces the current secret and switches protection off until the new one is confirmed.', 'forge12-security'),
+                ['status' => 409]
+            );
         }
 
         if ($this->is_enabled_for($user_id) && !$this->confirm_change($request, $extension)) {
@@ -318,10 +363,10 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
      * Verify a TOTP code and enable 2FA for the current user.
      *
      * @param \WP_REST_Request $request The REST request containing the 'code' parameter.
-     * @return \WP_REST_Response Success or failure message.
+     * @return \WP_REST_Response|\WP_Error Success or failure message.
      * @since  3.0.0
      */
-    public function verify(\WP_REST_Request $request): \WP_REST_Response
+    public function verify(\WP_REST_Request $request): \WP_REST_Response|\WP_Error
     {
         $extension = $this->get_2fa_extension();
 
@@ -330,6 +375,10 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
                 ['message' => __('Two-factor authentication module is not available.', 'forge12-security')],
                 503
             );
+        }
+
+        if (!$this->is_module_on()) {
+            return $this->module_off_error();
         }
 
         $code = sanitize_text_field((string) $request->get_param('code'));
@@ -397,7 +446,14 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
      * Retrieve the 2FA status for the current user.
      *
      * @param \WP_REST_Request $request The REST request object.
-     * @return \WP_REST_Response The 2FA status including is_enabled and last_used.
+     * `is_enabled` says whether the account has a confirmed second factor on
+     * record. `module_enabled` says whether the login asks for one at all, and
+     * `protected` is the two together — the only one that means the password
+     * alone no longer gets in. An account that enrolled before the module was
+     * switched off keeps its record and is protected again once it is back on.
+     *
+     * @param \WP_REST_Request $request The REST request object.
+     * @return \WP_REST_Response The 2FA status: is_enabled, module_enabled, protected and last_used.
      * @since  3.0.0
      */
     public function status(\WP_REST_Request $request): \WP_REST_Response
@@ -405,17 +461,15 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
         $app = Forge12_Security::getInstance();
         $model = new Model_TwoFactorUser($app);
         $entry = $model->get_by_user_id(get_current_user_id());
+        $module_on = $this->is_module_on();
 
-        if (null === $entry) {
-            return new \WP_REST_Response([
-                'is_enabled' => false,
-                'last_used'  => null,
-            ], 200);
-        }
+        $is_enabled = null !== $entry && (bool) (int) $entry->get_property_value('is_enabled');
 
         return new \WP_REST_Response([
-            'is_enabled' => (bool) (int) $entry->get_property_value('is_enabled'),
-            'last_used'  => $entry->get_property_value('last_used', null),
+            'is_enabled'     => $is_enabled,
+            'module_enabled' => $module_on,
+            'protected'      => $is_enabled && $module_on,
+            'last_used'      => null !== $entry ? $entry->get_property_value('last_used', null) : null,
         ], 200);
     }
 
@@ -586,10 +640,15 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
         $app = Forge12_Security::getInstance();
         $model = new Model_TwoFactorUser($app);
 
+        // An enrolled account is only protected while the login asks for the
+        // code. The table used to read "Enabled" either way.
+        $module_on = $this->is_module_on();
+
         $data = [];
 
         foreach ($users as $user) {
             $entry = $model->get_by_user_id($user->ID);
+            $enrolled = $entry ? (bool) (int) $entry->get_property_value('is_enabled') : false;
 
             $data[] = [
                 'id'           => $user->ID,
@@ -603,17 +662,19 @@ class Extension_REST_TwoFactor extends BaseControllerComponent
                 'display_name' => $user->display_name,
                 'user_email'   => $user->user_email,
                 'roles'        => $user->roles,
-                '2fa_enabled'  => $entry ? (bool) (int) $entry->get_property_value('is_enabled') : false,
+                '2fa_enabled'  => $enrolled,
+                'protected'    => $enrolled && $module_on,
                 'last_used'    => $entry ? $entry->get_property_value('last_used', null) : null,
             ];
         }
 
         return new \WP_REST_Response([
-            'items'    => $data,
-            'total'    => $total,
-            'page'     => $page,
-            'per_page' => $per_page,
-            'pages'    => (int) ceil($total / $per_page),
+            'items'          => $data,
+            'total'          => $total,
+            'page'           => $page,
+            'per_page'       => $per_page,
+            'pages'          => (int) ceil($total / $per_page),
+            'module_enabled' => $module_on,
         ], 200);
     }
 

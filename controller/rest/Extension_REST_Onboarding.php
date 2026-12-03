@@ -57,6 +57,13 @@ class Extension_REST_Onboarding extends BaseControllerComponent
                 'methods'             => 'POST',
                 'callback'            => [$this, 'apply_preset'],
                 'permission_callback' => [$this, 'check_permission'],
+                'args'                => [
+                    'level' => [
+                        'type'    => 'string',
+                        'enum'    => ['basic', 'standard', 'maximum'],
+                        'default' => 'basic',
+                    ],
+                ],
             ],
         ]);
     }
@@ -67,7 +74,7 @@ class Extension_REST_Onboarding extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -110,7 +117,9 @@ class Extension_REST_Onboarding extends BaseControllerComponent
     {
         $app = Forge12_Security::getInstance();
         $params = $request->get_json_params();
-        $level = sanitize_text_field($params['level'] ?? 'basic');
+        // Declared with its values on the route, so WordPress has refused
+        // anything else before this runs.
+        $level = sanitize_key((string) $request->get_param('level'));
 
         $presets = [
             'basic' => [
@@ -173,31 +182,32 @@ class Extension_REST_Onboarding extends BaseControllerComponent
 
         // Merge any explicit per-setting overrides sent by the wizard
         // (e.g. individual login-protection toggles, notification email).
-        // Each override is validated against the known default keys so the
-        // wizard cannot write arbitrary options.
-        $defaults = $app->get_default_settings();
-        foreach ($params as $key => $value) {
-            if ('level' === $key || !array_key_exists($key, $defaults)) {
-                continue;
-            }
+        // They go through the same validation as /settings: known keys only,
+        // ranges held, multi-line fields kept, a masked secret left alone.
+        // A copy of its own here let a lockout duration of 0 through, which
+        // set_transient() reads as "never expires".
+        $overrides = is_array($params) ? $params : [];
+        unset($overrides['level']);
 
-            if ('notification_email' === $key) {
-                $settings[$key] = sanitize_email($value);
-            } elseif (is_bool($defaults[$key])) {
-                $settings[$key] = (bool) $value;
-            } elseif (is_int($defaults[$key])) {
-                $settings[$key] = (int) $value;
-            } else {
-                $settings[$key] = sanitize_text_field($value);
-            }
+        $settings_ext = $this->get_controller()->get_extension('settings');
+        if (!$settings_ext instanceof Extension_REST_Settings) {
+            return new \WP_REST_Response(['message' => __('The settings could not be validated.', 'forge12-security')], 500);
         }
+        $sanitized = $settings_ext->sanitize_settings($overrides);
+
+        // The wizard asks for one address and has always held it to that.
+        if (isset($sanitized['notification_email'])) {
+            $sanitized['notification_email'] = sanitize_email($sanitized['notification_email']);
+        }
+
+        $settings = array_merge($settings, $sanitized);
 
         $app->update_settings($settings);
 
         return new \WP_REST_Response([
             /* translators: %s: security level name (basic, standard, maximum) */
             'message'  => sprintf(__('Security level "%s" applied.', 'forge12-security'), $level),
-            'settings' => $app->get_settings(),
+            'settings' => Extension_REST_Settings::mask_secrets($app->get_settings()),
         ], 200);
     }
 }

@@ -33,6 +33,12 @@ final class Challenge_Help
     /** Fewest seconds between showing and sending. A script that posts at once is not a person reading. */
     public const MIN_SECONDS = 3;
 
+    /** Requests one network (/24, /48) may send per hour, whatever User-Agents it uses. */
+    public const MAX_PER_PREFIX = 3;
+
+    /** Requests the whole site takes per hour, so the list cannot be filled at once. */
+    public const MAX_PER_HOUR = 30;
+
     private const STYLE_HANDLE = 'forge12-security-challenge-help';
 
     /** @var int|null Fixed clock, tests only. */
@@ -61,17 +67,35 @@ final class Challenge_Help
      */
     public static function token_is_valid(string $key, string $token): bool
     {
+        return 'valid' === self::token_state($key, $token);
+    }
+
+    /**
+     * What is the matter with a token, so the visitor can be told the right thing.
+     *
+     * @param string $key   Key from Challenge_Identity::key().
+     * @param string $token Value posted back.
+     * @return string 'valid', 'early' (signed for this visitor, but sent before MIN_SECONDS),
+     *                or 'invalid' (malformed, foreign or past its end).
+     * @since  3.11.5
+     */
+    private static function token_state(string $key, string $token): string
+    {
         if (1 !== preg_match('/^(\d{1,12})\.(\d{1,12})\.([a-f0-9]{64})$/D', $token, $m)) {
-            return false;
+            return 'invalid';
         }
 
         if (!hash_equals(self::mac($key, (int) $m[1], (int) $m[2]), $m[3])) {
-            return false;
+            return 'invalid';
         }
 
         $now = self::clock();
 
-        return $now >= (int) $m[1] + self::MIN_SECONDS && $now <= (int) $m[2];
+        if ($now > (int) $m[2]) {
+            return 'invalid';
+        }
+
+        return $now >= (int) $m[1] + self::MIN_SECONDS ? 'valid' : 'early';
     }
 
     /**
@@ -82,9 +106,11 @@ final class Challenge_Help
      * @param string $email   Posted e-mail address, may be empty.
      * @param string $message Posted message, may be empty.
      * @param string $trap    Posted value of the field no person fills in.
-     * @return array{ok: bool, error: string, reference: string} A message for the visitor in 'error' when it did not work.
+     * @param string $ip      Client address, for the limit per network; '' leaves only the limit per hour.
+     * @return array{ok: bool, error: string, reference: string, field: string} A message for the visitor in 'error' when it did not work;
+     *         'field' names the form field the error belongs to ('email'), '' when it belongs to the whole form.
      */
-    public static function submit(string $key, string $token, string $email, string $message, string $trap): array
+    public static function submit(string $key, string $token, string $email, string $message, string $trap, string $ip = ''): array
     {
         $reference = Challenge_Requests::reference($key);
 
@@ -101,17 +127,80 @@ final class Challenge_Help
             return self::result(true, '', $reference);
         }
 
-        if (!self::token_is_valid($key, $token)) {
+        $state = self::token_state($key, $token);
+
+        // Sent within MIN_SECONDS: a script, or a person who was quick with the
+        // keyboard. The second must not be told the form expired; it did not.
+        if ('early' === $state) {
+            return self::result(false, __('The form was sent very quickly after the page opened. Please wait a moment and send it once more. Your entries are still in the form.', 'forge12-security'), $reference);
+        }
+
+        if ('valid' !== $state) {
             return self::result(false, __('The form has expired. Please read the page again and send it once more.', 'forge12-security'), $reference);
         }
 
-        $stored = Challenge_Requests::add($key, $email, $message);
+        // The key changes with the User-Agent, so the rate above does not hold one
+        // network back; and the list of open requests is shared by everybody. Both
+        // are limited here, after the token, so posts that store nothing cost nothing.
+        $network = Challenge_Identity::network_key($ip);
+
+        $limits = self::limits();
+
+        if ('' !== $network && AtomicTransient::increment('f12sec_chh_' . $network, HOUR_IN_SECONDS) > $limits['per_prefix']) {
+            return self::result(false, __('Too many requests in a short time. Please wait a minute and try again.', 'forge12-security'), $reference);
+        }
+
+        if (AtomicTransient::increment('f12sec_chh_all', HOUR_IN_SECONDS) > $limits['per_hour']) {
+            return self::result(false, __('The operator has many open requests at the moment. Please try again later or contact them directly.', 'forge12-security'), $reference);
+        }
+
+        $stored = Challenge_Requests::add($key, $email, $message, $network);
 
         if (is_wp_error($stored)) {
-            return self::result(false, $stored->get_error_message(), $reference);
+            // Only the address is a field the visitor can correct; every other refusal belongs to the form.
+            $field = 'email_invalid' === $stored->get_error_code() ? 'email' : '';
+
+            return self::result(false, $stored->get_error_message(), $reference, $field);
         }
 
         return self::result(true, '', $reference);
+    }
+
+    /**
+     * The hourly limits on help requests, after the filter.
+     *
+     * A value that is not a whole number of at least one keeps the shipped
+     * limit: zero would close the form for everybody, and a word is no limit.
+     *
+     * @return array{per_prefix: int, per_hour: int}
+     * @since  3.11.5
+     */
+    private static function limits(): array
+    {
+        $defaults = ['per_prefix' => self::MAX_PER_PREFIX, 'per_hour' => self::MAX_PER_HOUR];
+
+        /**
+         * Hourly limits of the help form on the challenge page.
+         *
+         * @since 3.11.5
+         *
+         * @param array{per_prefix: int, per_hour: int} $limits Requests one network
+         *        (/24, /48) may send per hour, and requests the whole site takes per hour.
+         */
+        $filtered = apply_filters('forge12_security/challenge/help_limits', $defaults);
+        $limits   = $defaults;
+
+        if (is_array($filtered)) {
+            foreach ($defaults as $name => $default) {
+                $value = $filtered[$name] ?? null;
+
+                if (is_int($value) || (is_string($value) && ctype_digit($value))) {
+                    $limits[$name] = (int) $value >= 1 ? (int) $value : $default;
+                }
+            }
+        }
+
+        return $limits;
     }
 
     /**
@@ -121,11 +210,29 @@ final class Challenge_Help
      *
      * @param string $key   Key of the visitor, '' when there is none.
      * @param string $state 'form' for the page with the form, 'thanks' once a request was saved.
-     * @param string $error What went wrong with the last attempt, '' for nothing.
+     * @param string $error  What went wrong with the last attempt, '' for nothing.
+     * @param array  $values What the visitor typed in the last attempt ('email', 'message'),
+     *                       put back into the form so a failed attempt costs nothing. Escaped by the partial.
+     * @param string $invalid Field the error belongs to ('email'), marked as invalid; '' when it belongs to the whole form.
      * @return void
      */
-    public static function render(string $key, string $state = 'form', string $error = ''): void
+    public static function render(string $key, string $state = 'form', string $error = '', array $values = [], string $invalid = ''): void
     {
+        $invalid = 'form' === $state && '' !== $error && in_array($invalid, ['email'], true) ? $invalid : '';
+        $email   = 'form' === $state && isset($values['email']) && is_string($values['email']) ? $values['email'] : '';
+        $message = 'form' === $state && isset($values['message']) && is_string($values['message']) ? $values['message'] : '';
+        $minutes = (int) floor(self::TOKEN_TTL / 60);
+        $title   = __('We could not check your browser', 'forge12-security');
+
+        // A screen reader reads the title first; a live region present at load is often not announced.
+        if ('thanks' === $state) {
+            /* translators: %s: title of the page */
+            $title = sprintf(__('Request sent: %s', 'forge12-security'), $title);
+        } elseif ('' !== $error) {
+            /* translators: %s: title of the page */
+            $title = sprintf(__('Error: %s', 'forge12-security'), $title);
+        }
+
         $lang      = str_replace('_', '-', (string) get_bloginfo('language'));
         $charset   = (string) get_bloginfo('charset');
         $site      = (string) get_bloginfo('name');
@@ -166,11 +273,11 @@ final class Challenge_Help
     }
 
     /**
-     * @return array{ok: bool, error: string, reference: string}
+     * @return array{ok: bool, error: string, reference: string, field: string}
      */
-    private static function result(bool $ok, string $error, string $reference): array
+    private static function result(bool $ok, string $error, string $reference, string $field = ''): array
     {
-        return ['ok' => $ok, 'error' => $error, 'reference' => $reference];
+        return ['ok' => $ok, 'error' => $error, 'reference' => $reference, 'field' => $field];
     }
 
     private static function form_action(): string
@@ -228,6 +335,7 @@ final class Challenge_Help
             . 'input[type=email],textarea{background:#1d2327;color:#f0f0f1;border-color:#c3c4c7}'
             . 'button{background:#f0f0f1;color:#1d2327;border-color:#f0f0f1}'
             . '.error{background:#3a2426;border-color:#f86368}.ok{background:#1f3326;border-color:#68de7c}'
+            . 'input:focus-visible,textarea:focus-visible,button:focus-visible,a:focus-visible{outline-color:#72aee6}'
             . '}';
     }
 }

@@ -10,8 +10,10 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Forge12\Security\Core\AtomicTransient;
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\Challenge_Flow;
+use Forge12\Security\Core\Challenge_Gate;
 use Forge12\Security\Core\Challenge_Identity;
 use Forge12\Security\Core\Challenge_Pass;
 use Forge12\Security\Core\LogText;
@@ -40,6 +42,22 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
 
     /** Error code that replaces every login error revealing whether an account exists. */
     public const MASKED_ERROR_CODE = 'f12sec_invalid_credentials';
+
+    /**
+     * How many times the per-account limit an address may fail in total, over all names.
+     *
+     * The per-account count is what a sign-in resets, so that a person who mistyped
+     * and then got it right starts over. The address count is not reset by anybody
+     * signing in; it is what stops trying many names, or one name between sign-ins
+     * to an account of one's own.
+     */
+    public const ADDRESS_FACTOR = 2;
+
+    /** Transient prefix of the address count; the per-account counts extend it. */
+    private const ATTEMPTS_PREFIX = 'f12sec_login_attempts_';
+
+    /** Transient prefix of the series an address's per-account counts belong to. */
+    private const SERIES_PREFIX = 'f12sec_login_series_';
 
     private function get_max_attempts(): int
     {
@@ -75,6 +93,7 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
 
         if (!empty($settings['brute_force_hide_user_enumeration'])) {
             add_filter('rest_authentication_errors', [$this, 'block_user_enumeration_rest']);
+            add_filter('rest_pre_dispatch', [$this, 'block_user_enumeration_route'], 10, 3);
             add_action('template_redirect', [$this, 'block_author_scans']);
             add_filter('oembed_response_data', [$this, 'remove_author_from_oembed'], 10, 1);
             add_filter('wp_login_errors', [$this, 'mask_credential_errors']);
@@ -91,14 +110,53 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         }
     }
 
+    /**
+     * Refuse the users route to anonymous requests, before authentication runs.
+     *
+     * Read from the route WordPress will dispatch (RequestInput::rest_route()),
+     * not from the URL: until 3.11.4 this matched /wp/v2/users anywhere in the
+     * raw URI, so ?rest_route=%2Fwp%2Fv2%2Fusers or the route in the POST body
+     * went past it, while a posts request that merely mentioned the users route
+     * in a value was refused (F12S-42).
+     *
+     * @param mixed $result Authentication result so far.
+     * @return mixed The result unchanged, or a WP_Error for an anonymous users request.
+     * @since  3.11.5 Reads the route.
+     */
     public function block_user_enumeration_rest($result)
     {
-        // Matched as sent. sanitize_text_field() would decode percent escapes,
-        // and /wp/v2/%75sers has to be recognised as the users route it is —
-        // recognising it is the whole job of this check.
-        if (!is_user_logged_in() && preg_match('/\/wp\/v2\/users/i', RequestInput::uri())) {
+        if (!is_user_logged_in() && 1 === preg_match('#^/wp/v2/users(/|$)#', RequestInput::rest_route())) {
             return new \WP_Error('rest_forbidden', __('User enumeration is disabled.', 'forge12-security'), ['status' => 403]);
         }
+        return $result;
+    }
+
+    /**
+     * Refuse the users route to anonymous requests, read from the route WordPress resolved.
+     *
+     * Here the route is the one about to be served, however it was spelled,
+     * and matched without regard to case as WordPress matches it. The check
+     * above answers earlier, before authentication runs; this one covers a
+     * route another plugin rewrites on the way.
+     *
+     * @param mixed            $result  Response to send instead of dispatching, or null.
+     * @param \WP_REST_Server  $server  Server instance.
+     * @param \WP_REST_Request $request The request about to be dispatched.
+     * @return mixed The result unchanged, or a WP_Error for an anonymous users request.
+     * @since  3.11.5
+     */
+    public function block_user_enumeration_route($result, $server = null, $request = null)
+    {
+        if (null !== $result || !$request instanceof \WP_REST_Request || is_user_logged_in()) {
+            return $result;
+        }
+
+        $route = '/' . ltrim(strtolower((string) $request->get_route()), '/');
+
+        if (1 === preg_match('#^/wp/v2/users(/|$)#', $route)) {
+            return new \WP_Error('rest_forbidden', __('User enumeration is disabled.', 'forge12-security'), ['status' => 403]);
+        }
+
         return $result;
     }
 
@@ -354,6 +412,11 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         $flow = Challenge_Flow::run($ip, RequestInput::user_agent(), [
             'page'        => true,
             'login'       => true,
+            'trigger'     => Challenge_Gate::TRIGGER_LOGIN,
+            // wp-login.php is none of these, whatever its URL says: a locked-out
+            // visitor who adds ?rest_route= or is signed in to some other account
+            // is asked like anybody else.
+            'flags'       => ['rest' => false, 'logged_in' => false, 'cron' => false],
             'terminate'   => function (): void {
                 $this->terminate();
             },
@@ -369,7 +432,13 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
             },
         ]);
 
-        if (Challenge_Flow::CONTINUE === $flow['state']) {
+        // Only a solved check ends the lockout. The challenge lets a request go on
+        // for other reasons too — an exception, an address without a key, a browser
+        // that was shown the page three times — and each of those is a reason not
+        // to ask, never a reason to forget the failed passwords. The request then
+        // goes on to the sign-in form, and check_login_attempts() refuses it until
+        // the lockout runs out.
+        if (Challenge_Flow::CONTINUE === $flow['state'] && Challenge_Flow::is_solved($flow)) {
             $this->release_lock($ip_hash);
         }
     }
@@ -384,7 +453,12 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
     private function release_lock(string $ip_hash): void
     {
         delete_transient('f12sec_login_locked_' . $ip_hash);
-        delete_transient('f12sec_login_attempts_' . $ip_hash);
+        delete_transient(self::ATTEMPTS_PREFIX . $ip_hash);
+
+        // The per-account counts of this address cannot be listed in every store,
+        // so they are left where they are and a new series is started: their keys
+        // carry the series, and the old ones are never read again.
+        set_transient(self::SERIES_PREFIX . $ip_hash, bin2hex(random_bytes(8)), DAY_IN_SECONDS);
 
         // The pass is used up. Held for its full half hour it would let somebody who solved the
         // check once try passwords without end; now every series of failed attempts needs a new one.
@@ -447,7 +521,7 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
                 'f12sec_too_many_attempts',
                 sprintf(
                     /* translators: %d: lockout duration in minutes */
-                    __('Too many failed login attempts. Please try again in %d minutes.', 'forge12-security'),
+                    _n('Too many failed login attempts. Please try again in %d minute.', 'Too many failed login attempts. Please try again in %d minutes.', (int) ceil($this->get_lockout_duration() / 60), 'forge12-security'),
                     ceil($this->get_lockout_duration() / 60)
                 )
             );
@@ -526,12 +600,13 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
             return;
         }
 
-        $client_ip = $this->current_ip();
-
-        $attempts = (int)get_transient('f12sec_login_attempts_' . $ip_hash);
-        $attempts++;
-
-        set_transient('f12sec_login_attempts_' . $ip_hash, $attempts, $this->get_count_window());
+        // Counted in one statement each, so failures sent in parallel cannot
+        // overwrite one another while the password check runs.
+        $window   = $this->get_count_window();
+        $total    = AtomicTransient::increment(self::ATTEMPTS_PREFIX . $ip_hash, $window);
+        $attempts = '' === trim($username)
+            ? $total
+            : AtomicTransient::increment($this->account_key($ip_hash, $username), $window);
 
         /* translators: %s: username */
         do_action('forge12_security/log', 'login_failed', sprintf(__('Failed login attempt for user: %s', 'forge12-security'), $username), 'warning', [LogText::KEY => LogText::of('Failed login attempt for user: %s', [$username])]);
@@ -552,15 +627,21 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
         }
 
         $unknown_user = $this->lock_out_unknown_user_now($username, $error);
+        $max          = $this->get_max_attempts();
 
-        if ($attempts >= $this->get_max_attempts() || $unknown_user) {
+        // Whichever limit was reached is the number the log names.
+        if ($attempts < $max && $total >= $max * self::address_factor()) {
+            $attempts = $total;
+        }
+
+        if ($attempts >= $max || $unknown_user) {
             set_transient('f12sec_login_locked_' . $ip_hash, true, $this->get_lockout_duration());
 
             if ($unknown_user) {
                 do_action('forge12_security/log', 'login_locked', __('IP locked on the first attempt: the username does not exist', 'forge12-security'), 'high', [LogText::KEY => LogText::of('IP locked on the first attempt: the username does not exist')]);
             } else {
                 /* translators: %d: number of failed attempts */
-                do_action('forge12_security/log', 'login_locked', sprintf(__('IP locked after %d failed attempts', 'forge12-security'), $attempts), 'high', [LogText::KEY => LogText::of('IP locked after %d failed attempts', [$attempts])]);
+                do_action('forge12_security/log', 'login_locked', sprintf(_n('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, 'forge12-security'), $attempts), 'high', [LogText::KEY => LogText::plural('IP locked after %d failed attempt', 'IP locked after %d failed attempts', (int) $attempts, [$attempts])]);
             }
 
             // The address is not put on the block list. Until the lockout ends, or the
@@ -570,7 +651,58 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
     }
 
     /**
-     * Clear failed login attempts for the current IP after a successful login.
+     * How many times the per-account limit an address may fail, after the filter.
+     *
+     * A value that is not a whole number of at least one keeps ADDRESS_FACTOR:
+     * zero or a word would switch the address limit off without saying so.
+     *
+     * @return int
+     * @since  3.11.5
+     */
+    public static function address_factor(): int
+    {
+        /**
+         * How many times the per-account limit one address may fail in total.
+         *
+         * @since 3.11.5
+         *
+         * @param int $factor Shipped: 2.
+         */
+        $factor = apply_filters('forge12_security/login/address_factor', self::ADDRESS_FACTOR);
+
+        if (is_int($factor) || (is_string($factor) && ctype_digit($factor))) {
+            return (int) $factor >= 1 ? (int) $factor : self::ADDRESS_FACTOR;
+        }
+
+        return self::ADDRESS_FACTOR;
+    }
+
+    /**
+     * The count of one account's failures from one address.
+     *
+     * Keyed on the name as it was typed, lower-cased, so "Admin" and "admin"
+     * are one count; a sign-in clears the login name and the e-mail address.
+     *
+     * @param string $ip_hash  Hash the counters are keyed on.
+     * @param string $username Name or e-mail address as submitted.
+     * @return string Transient name.
+     * @since  3.11.5
+     */
+    private function account_key(string $ip_hash, string $username): string
+    {
+        $series = get_transient(self::SERIES_PREFIX . $ip_hash);
+        $series = is_string($series) ? $series : '';
+
+        return self::ATTEMPTS_PREFIX . $ip_hash . '_' . substr(hash('sha256', $series . '|' . strtolower(trim($username))), 0, 16);
+    }
+
+    /**
+     * Forget the failed attempts of the account that just signed in.
+     *
+     * Only that account's count goes. The lockout of the address and its total
+     * stay: a customer signing in to their own account says nothing about the
+     * passwords somebody tried for "admin" from the same address a minute ago,
+     * and until 3.11.5 it wiped them — four tries, one sign-in, four more.
      *
      * @param string   $user_login The username.
      * @param \WP_User $user       The authenticated user object.
@@ -578,24 +710,15 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
      */
     public function clear_failed_logins(string $user_login, \WP_User $user): void
     {
-        $app = Forge12_Security::getInstance();
+        $ip_hash = $this->current_ip_hash();
 
-        /** @var ControllerGDPR $gdpr */
-        $gdpr = $app->get_controller(ControllerGDPR::class);
-        if (!$gdpr) {
+        if ('' === $ip_hash) {
             return;
         }
 
-        $anonymizer = $gdpr->get_extension('ip_anonymizer');
-        if (!$anonymizer) {
-            return;
+        foreach (array_unique(array_filter([$user_login, (string) $user->user_login, (string) $user->user_email])) as $name) {
+            delete_transient($this->account_key($ip_hash, $name));
         }
-
-        $client_ip = $anonymizer->get_client_ip();
-        $ip_hash = $anonymizer->hash_ip($client_ip);
-
-        delete_transient('f12sec_login_attempts_' . $ip_hash);
-        delete_transient('f12sec_login_locked_' . $ip_hash);
 
         /* translators: %s: username */
         do_action('forge12_security/log', 'login_success', sprintf(__('Successful login for user: %s', 'forge12-security'), $user_login), 'info', [LogText::KEY => LogText::of('Successful login for user: %s', [$user_login])]);

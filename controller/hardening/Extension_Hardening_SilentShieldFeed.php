@@ -159,10 +159,10 @@ class Extension_Hardening_SilentShieldFeed extends BaseControllerComponent
         $total = $counts['block'] + $counts['challenge'];
 
         /* translators: 1: version number of the list, 2: number of entries */
-        $message = sprintf(__('SilentShield: reputation list updated (version %1$d, %2$d entries)', 'forge12-security'), $seq, $total);
+        $message = sprintf(_n('SilentShield: reputation list updated (version %1$d, %2$d entry)', 'SilentShield: reputation list updated (version %1$d, %2$d entries)', $total, 'forge12-security'), $seq, $total);
 
         do_action('forge12_security/log', 'silentshield_feed_updated', $message, 'info', [
-            \Forge12\Security\Core\LogText::KEY => \Forge12\Security\Core\LogText::of('SilentShield: reputation list updated (version %1$d, %2$d entries)', [$seq, $total]),
+            \Forge12\Security\Core\LogText::KEY => \Forge12\Security\Core\LogText::plural('SilentShield: reputation list updated (version %1$d, %2$d entry)', 'SilentShield: reputation list updated (version %1$d, %2$d entries)', $total, [$seq, $total]),
             'summary' => ['seq' => $seq, 'entries' => $counts],
         ]);
     }

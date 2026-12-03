@@ -231,7 +231,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
                 $email,
                 $subject,
                 $this->build_email_body($groups, $overflow, $email),
-                ['Content-Type: text/html; charset=UTF-8']
+                array_merge(['Content-Type: text/html; charset=UTF-8'], AlertRecipients::mail_headers($email))
             );
         }
 
@@ -257,40 +257,41 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
      */
     public function maybe_handle_unsubscribe(): void
     {
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- The token in the link is the credential; the reader has no session.
-        if (empty($_GET[AlertRecipients::QUERY_ARG])) {
+        // The token in the link is the credential; the reader has no session,
+        // so there is no nonce to check. What keeps link scanners out is that
+        // only a POST changes anything.
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
+        $token = isset($_POST[AlertRecipients::QUERY_ARG]) ? sanitize_text_field(wp_unslash($_POST[AlertRecipients::QUERY_ARG])) : '';
+        if ('' === $token) {
+            $token = isset($_GET[AlertRecipients::QUERY_ARG]) ? sanitize_text_field(wp_unslash($_GET[AlertRecipients::QUERY_ARG])) : '';
+        }
+        if ('' === $token) {
             return;
         }
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $token = sanitize_text_field(wp_unslash($_GET[AlertRecipients::QUERY_ARG]));
-        $email = AlertRecipients::unsubscribe($token);
+        $method    = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+        $confirmed = isset($_POST['f12sec_unsubscribe_confirm']) && '1' === sanitize_text_field(wp_unslash($_POST['f12sec_unsubscribe_confirm']));
+        // RFC 8058: the mail client posts "List-Unsubscribe=One-Click".
+        $one_click = isset($_POST['List-Unsubscribe']) && 'One-Click' === sanitize_text_field(wp_unslash($_POST['List-Unsubscribe']));
+        // phpcs:enable
 
-        $title = esc_html__('Security alerts', 'forge12-security');
-
-        // $title already carries an escaped string. PHPCS does not follow
-        // variables, so both wp_die() calls below are flagged for it; the value
-        // has been through esc_html__() before it ever gets there.
+        $email = AlertRecipients::lookup($token);
 
         if (null === $email) {
             wp_die(
                 esc_html__('This unsubscribe link is no longer valid. It may already have been used. Ask an administrator of the site to remove your address.', 'forge12-security'),
-                $title, // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is assigned.
+                esc_html__('Security alerts', 'forge12-security'),
                 ['response' => 200, 'back_link' => false]
             );
         }
 
-        do_action(
-            'forge12_security/log',
-            'alert_unsubscribed',
-            sprintf(
-                /* translators: %s: the email address */
-                __('Security alerts unsubscribed for %s', 'forge12-security'),
-                $email
-            ),
-            'info',
-            ['email' => $email]
-        );
+        if ('POST' !== $method || (!$confirmed && !$one_click)) {
+            $this->render_unsubscribe_confirmation($token, $email);
+            return;
+        }
+
+        AlertRecipients::unsubscribe($token);
+        $this->announce_unsubscribe($email);
 
         wp_die(
             esc_html(
@@ -300,9 +301,105 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
                     $email
                 )
             ),
-            $title, // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped where it is assigned.
+            esc_html__('Security alerts', 'forge12-security'),
             ['response' => 200, 'back_link' => false]
         );
+    }
+
+    /**
+     * Show the page that asks before anything is changed.
+     *
+     * A GET never unsubscribes: mail gateways open every link in a message
+     * before the person does. The form posts the token back.
+     *
+     * @param string $token The token from the link.
+     * @param string $email The address it belongs to.
+     * @return void
+     */
+    private function render_unsubscribe_confirmation(string $token, string $email): void
+    {
+        $action = add_query_arg(AlertRecipients::QUERY_ARG, $token, home_url('/'));
+
+        $html = '<p>' . esc_html(
+            sprintf(
+                /* translators: %s: the email address */
+                __('Stop sending security alerts from this site to %s?', 'forge12-security'),
+                $email
+            )
+        ) . '</p>'
+            . '<form method="post" action="' . esc_url($action) . '">'
+            . '<input type="hidden" name="' . esc_attr(AlertRecipients::QUERY_ARG) . '" value="' . esc_attr($token) . '" />'
+            . '<input type="hidden" name="f12sec_unsubscribe_confirm" value="1" />'
+            . '<p><button type="submit" class="button">' . esc_html__('Unsubscribe', 'forge12-security') . '</button></p>'
+            . '</form>';
+
+        wp_die(
+            wp_kses(
+                $html,
+                [
+                    'p'      => [],
+                    'form'   => ['method' => true, 'action' => true],
+                    'input'  => ['type' => true, 'name' => true, 'value' => true],
+                    'button' => ['type' => true, 'class' => true],
+                ]
+            ),
+            esc_html__('Security alerts', 'forge12-security'),
+            ['response' => 200, 'back_link' => false]
+        );
+    }
+
+    /**
+     * Tell the rest of the list that an address left it.
+     *
+     * The others get a short mail; when nobody is left the site has gone silent, which
+     * is logged as a warning so the dashboard shows it.
+     *
+     * @param string $email The address that unsubscribed.
+     * @return void
+     */
+    private function announce_unsubscribe(string $email): void
+    {
+        $settings  = Forge12_Security::getInstance()->get_settings();
+        $remaining = AlertRecipients::active((string) ($settings['notification_email'] ?? ''));
+
+        do_action(
+            'forge12_security/log',
+            'alert_unsubscribed',
+            empty($remaining)
+                ? sprintf(
+                    /* translators: %s: the email address */
+                    __('Security alerts unsubscribed for %s. No address receives alert mail any more.', 'forge12-security'),
+                    $email
+                )
+                : sprintf(
+                    /* translators: %s: the email address */
+                    __('Security alerts unsubscribed for %s', 'forge12-security'),
+                    $email
+                ),
+            empty($remaining) ? 'warning' : 'info',
+            ['email' => $email]
+        );
+
+        if (empty($remaining)) {
+            return;
+        }
+
+        $site    = wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES);
+        $subject = sprintf(
+            /* translators: %s: site name */
+            __('[%s] An address left the security alerts', 'forge12-security'),
+            $site
+        );
+        $body = sprintf(
+            /* translators: 1: the email address, 2: site address */
+            __("%1\$s has unsubscribed from the security alerts of %2\$s and will not receive them any more.\n\nIf that was not intended, an administrator can undo it under Forge12 Security, Settings, Notifications.", 'forge12-security'),
+            $email,
+            home_url('/')
+        );
+
+        foreach ($remaining as $recipient) {
+            wp_mail($recipient, $subject, $body);
+        }
     }
 
     /**
@@ -505,7 +602,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
         } elseif ($total > 1) {
             $headline = sprintf(
                 /* translators: 1: what was found, 2: how many times */
-                __('%1$s (%2$d times)', 'forge12-security'),
+                _n('%1$s (%2$d time)', '%1$s (%2$d times)', (int) $total, 'forge12-security'),
                 $lead,
                 $total
             );
@@ -538,6 +635,7 @@ class Extension_Logging_EmailNotify extends BaseControllerComponent
             'own_file_unexpected'    => __('A file was added to Forge12 Security', 'forge12-security'),
             'unpublished_file_modified' => __('A file changed that nothing can vouch for', 'forge12-security'),
             'file_guard_alert'       => __('An unexpected PHP file ran', 'forge12-security'),
+            'file_guard_unverifiable' => __('File Guard could not check a file', 'forge12-security'),
             'db_suspicious'          => __('Suspicious database content', 'forge12-security'),
             'waf_blocked'            => __('Request blocked by the firewall', 'forge12-security'),
             'ip_block_created'       => __('Address blocked', 'forge12-security'),

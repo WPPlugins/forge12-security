@@ -78,6 +78,10 @@ class Extension_Scanner_Database extends BaseControllerComponent
     public function on_init(): void
     {
         add_action('f12sec_db_scan', [$this, 'run_scan']);
+
+        // Old values kept after an edit or removal expire with the daily
+        // cleanup instead of staying in the database for good (F12S-64).
+        add_action('f12sec_log_cleanup', [DatabaseRecord::class, 'prune']);
     }
 
     /**
@@ -169,18 +173,17 @@ class Extension_Scanner_Database extends BaseControllerComponent
         do_action(
             'forge12_security/log',
             'db_scan_completed',
-            $state['removed'] > 0
-                ? sprintf(
-                    /* translators: 1: number of findings, 2: number of findings no longer present */
-                    __('Database scan completed. %1$d findings detected, %2$d earlier findings no longer present and removed.', 'forge12-security'),
-                    $state['findings'],
+            sprintf(
+                /* translators: %d: number of findings */
+                _n('Database scan completed. %d finding detected.', 'Database scan completed. %d findings detected.', (int) $state['findings'], 'forge12-security'),
+                $state['findings']
+            ) . ($state['removed'] > 0
+                ? ' ' . sprintf(
+                    /* translators: %d: number of findings no longer present */
+                    _n('%d earlier finding is no longer present and was removed.', '%d earlier findings are no longer present and were removed.', (int) $state['removed'], 'forge12-security'),
                     $state['removed']
                 )
-                : sprintf(
-                    /* translators: %d: number of findings */
-                    __('Database scan completed. %d findings detected.', 'forge12-security'),
-                    $state['findings']
-                ),
+                : ''),
             $state['findings'] > 0 ? 'warning' : 'info',
             [
                 'findings'   => $state['findings'],
@@ -229,8 +232,8 @@ class Extension_Scanner_Database extends BaseControllerComponent
 
                 $option_value = $row['option_value'];
 
-                // Handle serialized data
-                $unserialized = maybe_unserialize($option_value);
+                // Handle serialized data — without building any object from it.
+                $unserialized = self::read_stored($option_value);
                 $strings_to_check = self::extract_strings($unserialized);
 
                 foreach ($strings_to_check as $string) {
@@ -508,7 +511,7 @@ class Extension_Scanner_Database extends BaseControllerComponent
         $hidden = [];
 
         foreach ($admin_users as $user) {
-            $capabilities = maybe_unserialize($user['meta_value'] ?? '');
+            $capabilities = self::read_stored($user['meta_value'] ?? '');
 
             // Only accounts that genuinely hold the role.
             if (!is_array($capabilities) || empty($capabilities['administrator'])) {
@@ -668,7 +671,7 @@ class Extension_Scanner_Database extends BaseControllerComponent
         ];
 
         foreach ($all_users_meta as $user_meta) {
-            $capabilities = maybe_unserialize($user_meta['meta_value']);
+            $capabilities = self::read_stored($user_meta['meta_value']);
 
             if (!is_array($capabilities)) {
                 continue;
@@ -959,12 +962,50 @@ class Extension_Scanner_Database extends BaseControllerComponent
         }
 
         if (is_object($data)) {
-            foreach (get_object_vars($data) as $value) {
+            // A cast rather than get_object_vars(): the stored objects arrive
+            // as __PHP_Incomplete_Class (see read_stored()), and their private
+            // and protected properties are invisible to get_object_vars() from
+            // here. A payload kept in one of those would go unread.
+            foreach ((array) $data as $value) {
                 $strings = array_merge($strings, self::extract_strings($value));
             }
         }
 
         return $strings;
+    }
+
+    /**
+     * Read a stored value without bringing any object in it to life.
+     *
+     * The scan looks at exactly the values somebody may have planted.
+     * maybe_unserialize() builds every class PHP knows from a serialized
+     * string and runs its __wakeup() and later its __destruct() — in the
+     * cron or the admin request, on the plugin's behalf (F12S-44). With
+     * allowed_classes => false every object stays an inert
+     * __PHP_Incomplete_Class whose properties can still be read.
+     *
+     * A value that looks serialized but does not unserialize is handed back
+     * as the string it is, so whatever it carries is still judged; until now
+     * it became false and was not looked at.
+     *
+     * @param mixed $value The raw column value.
+     * @return mixed
+     * @since  3.11.5
+     */
+    public static function read_stored($value)
+    {
+        if (!is_string($value) || !is_serialized($value)) {
+            return $value;
+        }
+
+        // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- allowed_classes => false: no object is built from the stored value, which is the point.
+        $data = @unserialize(trim($value), ['allowed_classes' => false]);
+
+        if (false === $data && 'b:0;' !== trim($value)) {
+            return $value;
+        }
+
+        return $data;
     }
 
     /**

@@ -56,6 +56,7 @@ final class SilentShield_Exchange
         }
 
         do_action('forge12_security/log', self::EVENT, sprintf(
+            /* translators: 1: HTTP method, 2: path on the service, 3: start of the key, 4: HTTP status, 5: result code, 6: milliseconds */
             __('SilentShield: %1$s %2$s with key %3$s answered %4$s (%5$s) in %6$s ms', 'forge12-security'),
             $method,
             $path,

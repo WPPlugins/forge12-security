@@ -72,6 +72,7 @@ export const EVENT_TYPES = [
     'ai_bot_blocked',
     'ai_bot_policy_changed',
     'file_guard_alert',
+    'file_guard_unverifiable',
     'own_file_modified',
     'own_file_unexpected',
     'unpublished_file_modified',

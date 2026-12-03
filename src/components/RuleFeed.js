@@ -109,11 +109,24 @@ const RuleFeed = () => {
 				</p>
 			) }
 
+			{ /* Past its date or switched off, a rule set is no longer in force
+			     (F12S-30). The server words it; the table below would otherwise
+			     read as rules that still apply. */ }
+			{ state.notice && (
+				<p className="f12-notice f12-notice--warning" role="status">
+					{ state.notice }
+				</p>
+			) }
+
 			{ state.seq > 0 ? (
 				<table className="f12-kv" style={ { width: '100%', borderCollapse: 'collapse', fontSize: 13 } }>
 					<tbody>
 						<tr>
-							<td style={ { padding: '5px 0' } }>{ __( 'Rules in use', 'forge12-security' ) }</td>
+							<td style={ { padding: '5px 0' } }>
+								{ state.expired || state.withdrawn
+									? __( 'Rules in the last set', 'forge12-security' )
+									: __( 'Rules in use', 'forge12-security' ) }
+							</td>
 							<td style={ { padding: '5px 0', textAlign: 'right', fontWeight: 600 } }>
 								{ state.rules }
 								{ state.refused > 0 && (
@@ -180,7 +193,11 @@ const RuleFeed = () => {
 			<div style={ { marginTop: 16 } }>
 				<Toggle
 					checked={ enabled }
-					onChange={ ( v ) => saveSettings( { signature_feed_enabled: v } ) }
+					onChange={ async ( v ) => {
+						await saveSettings( { signature_feed_enabled: v } );
+						// Switching off withdraws the set; the notice above says so.
+						load();
+					} }
 					label={ __( 'Accept rule updates', 'forge12-security' ) }
 					description={ __(
 						'Switch this off to stop downloading rules and fall back to the set shipped with the plugin. That is the way out if a rule ever causes trouble — it takes effect on the next page load, without waiting for an update.',

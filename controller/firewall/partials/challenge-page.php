@@ -29,10 +29,10 @@ $labels = [
 <meta charset="<?php echo esc_attr($charset); ?>">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex, nofollow">
-<title><?php echo esc_html__('Checking your browser', 'forge12-security'); ?></title>
+<title><?php echo esc_html($wrong || $expired ? sprintf(/* translators: %s: title of the page */ __('Error: %s', 'forge12-security'), __('Checking your browser', 'forge12-security')) : __('Checking your browser', 'forge12-security')); ?></title>
 <?php
-// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Element composed by WP_Styles from a fixed stylesheet.
-echo $style;
+// The element WP_Styles printed, through wp_kses() with the one tag it may be.
+echo wp_kses($style, ['style' => ['id' => true, 'type' => true, 'media' => true]]);
 ?>
 </head>
 <body>
@@ -47,6 +47,7 @@ echo $style;
 <input type="hidden" name="<?php echo esc_attr($fields['seed']); ?>" value="<?php echo esc_attr($seed); ?>">
 <input type="hidden" name="<?php echo esc_attr($fields['nonce']); ?>" value="">
 </form>
+<p id="f12sec-ss-status" class="status" role="status" aria-live="polite" data-done="<?php echo esc_attr__('Check complete. The page is loading.', 'forge12-security'); ?>"></p>
 
 <?php if ($expired) : ?>
 <div class="error" role="alert" id="f12sec-task-error">
@@ -80,11 +81,11 @@ echo $style;
 <?php if ('math' === $task['form']) : ?>
 <p class="prompt" id="<?php echo esc_attr($id); ?>-prompt"><span class="screen-reader-text"><?php echo esc_html__('What is', 'forge12-security'); ?></span> <?php echo esc_html($task['prompt']); ?> <span aria-hidden="true">=</span> ?</p>
 <label for="<?php echo esc_attr($id); ?>-answer"><?php echo esc_html__('Your answer as a number', 'forge12-security'); ?></label>
-<input type="text" id="<?php echo esc_attr($id); ?>-answer" name="<?php echo esc_attr($fields['answer']); ?>" inputmode="numeric" maxlength="12" required aria-describedby="<?php echo esc_attr($id); ?>-prompt">
+<input type="text" id="<?php echo esc_attr($id); ?>-answer" name="<?php echo esc_attr($fields['answer']); ?>" inputmode="numeric" maxlength="12" required aria-describedby="<?php echo esc_attr($id . '-prompt' . ($wrong || $expired ? ' f12sec-task-error' : '')); ?>">
 <?php else : ?>
 <p class="prompt" id="<?php echo esc_attr($id); ?>-prompt"><?php echo esc_html($task['prompt']); ?></p>
 <label for="<?php echo esc_attr($id); ?>-answer"><?php echo esc_html__('Your answer in one or two words', 'forge12-security'); ?></label>
-<input type="text" id="<?php echo esc_attr($id); ?>-answer" name="<?php echo esc_attr($fields['answer']); ?>" maxlength="60" required aria-describedby="<?php echo esc_attr($id); ?>-prompt">
+<input type="text" id="<?php echo esc_attr($id); ?>-answer" name="<?php echo esc_attr($fields['answer']); ?>" maxlength="60" required aria-describedby="<?php echo esc_attr($id . '-prompt' . ($wrong || $expired ? ' f12sec-task-error' : '')); ?>">
 <?php endif; ?>
 <button type="submit"><?php echo esc_html__('Send answer', 'forge12-security'); ?></button>
 </form>
@@ -95,8 +96,8 @@ echo $style;
 <p class="note"><?php echo esc_html__('Nothing is stored in your browser and nothing is sent to another website. If the tasks do not work for you, a page will follow where you can ask the operator of this website to let you through.', 'forge12-security'); ?></p>
 </main>
 <?php
-// phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Elements composed by WP_Scripts from the plugin's own script URLs.
-echo $script;
+// The elements WP_Scripts printed: external scripts of this plugin, no inline code.
+echo wp_kses($script, ['script' => ['src' => true, 'id' => true, 'type' => true]]);
 ?>
 </body>
 </html>

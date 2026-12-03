@@ -42,6 +42,9 @@ final class FileVault
             require_once ABSPATH . 'wp-admin/includes/class-wp-filesystem-direct.php';
             self::$fs = new \WP_Filesystem_Direct(null);
         }
+        // Without them put_contents(), copy() and a move across devices end
+        // in a fatal error wherever WP_Filesystem() has not run.
+        FilesystemModes::ensure();
         return self::$fs;
     }
 
@@ -219,13 +222,64 @@ final class FileVault
         return true;
     }
 
+    /** The .htaccess a protected folder gets: Apache 2.4 and 2.2 each read their own block. */
+    private const GUARD_HTACCESS = "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
+
+    /** Guards earlier versions wrote. Replaced when found; anything else is left alone. */
+    private const LEGACY_GUARDS = ['Deny from all', "Order deny,allow\nDeny from all", "<?php\n// Silence is golden."];
+
     private static function is_guard(string $path): bool
     {
-        if (!in_array(basename($path), ['.htaccess', 'index.php', 'web.config'], true) || filesize($path) > 256) {
+        $name = basename($path);
+        if (!in_array($name, ['.htaccess', 'index.php', 'index.html', 'web.config'], true) || filesize($path) > 256) {
             return false;
         }
         $content = trim((string) self::fs()->get_contents($path));
-        return in_array($content, ['Deny from all', "Order deny,allow\nDeny from all", "<?php\n// Silence is golden."], true);
+        if ('index.html' === $name) {
+            return '' === $content;
+        }
+        return in_array($content, self::LEGACY_GUARDS, true) || trim(self::GUARD_HTACCESS) === $content;
+    }
+
+    /**
+     * Close a folder of this plugin to the web, without writing PHP.
+     *
+     * An .htaccess for Apache 2.4 and 2.2 (the bare "Deny from all" earlier
+     * versions wrote is ignored or a 500 under 2.4 without
+     * mod_access_compat) and an empty index.html against listings. An
+     * index.php "Silence is golden" of an earlier version is removed: it was
+     * PHP written to the disk (F12S-63, F12S-86). A file somebody else wrote
+     * is never touched.
+     *
+     * @param string $directory Absolute path of the folder.
+     * @return bool False when the .htaccess could not be written.
+     * @since  3.11.5
+     */
+    public static function protect_directory(string $directory): bool
+    {
+        $directory = trailingslashit($directory);
+        if (!is_dir($directory) || is_link(untrailingslashit($directory))) {
+            return false;
+        }
+        $fs = self::fs();
+        $chmod = \FS_CHMOD_FILE;
+        $ok = true;
+
+        $htaccess = $directory . '.htaccess';
+        if (!file_exists($htaccess) || (self::is_guard($htaccess) && trim(self::GUARD_HTACCESS) !== trim((string) $fs->get_contents($htaccess)))) {
+            $ok = $fs->put_contents($htaccess, self::GUARD_HTACCESS, $chmod);
+        }
+
+        $legacy_index = $directory . 'index.php';
+        if (is_file($legacy_index) && self::is_guard($legacy_index)) {
+            wp_delete_file($legacy_index);
+        }
+
+        if (!file_exists($directory . 'index.html')) {
+            $fs->put_contents($directory . 'index.html', '', $chmod);
+        }
+
+        return (bool) $ok;
     }
 
     public static function schedule_migration(): void

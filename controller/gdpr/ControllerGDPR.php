@@ -13,6 +13,7 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseController;
 
 require_once __DIR__ . '/Extension_GDPR_IPAnonymizer.php';
+require_once __DIR__ . '/GDPR_PersonalData.php';
 require_once __DIR__ . '/Extension_GDPR_DataExport.php';
 require_once __DIR__ . '/Extension_GDPR_DataErase.php';
 

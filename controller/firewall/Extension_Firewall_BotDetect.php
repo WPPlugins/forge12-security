@@ -13,10 +13,12 @@ if (!defined('ABSPATH')) {
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BotVerification;
 use Forge12\Security\Core\Challenge_Flow;
+use Forge12\Security\Core\Challenge_Gate;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\RequestInput;
 use Forge12\Security\Core\TrustedIPs;
 use Forge12\Security\Forge12_Security;
+use Forge12\Security\Model\Model_BotHit;
 
 /**
  * Bot detection extension: does the visitor behind a crawler's name belong to
@@ -39,6 +41,13 @@ use Forge12\Security\Forge12_Security;
  */
 class Extension_Firewall_BotDetect extends BaseControllerComponent
 {
+    /**
+     * Daily task that removes bot statistics beyond their retention.
+     *
+     * @since 3.11.5
+     */
+    public const STATS_CLEANUP_HOOK = 'f12sec_bot_stats_cleanup';
+
     /**
      * The verdict on the current request's bot claim, once one has been made.
      *
@@ -120,6 +129,56 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
         add_action('plugins_loaded', [$this, 'check_bot'], 5);
         add_action(BotVerification::CRON_HOOK, [BotVerification::class, 'refresh_ranges']);
         add_action('admin_init', [$this, 'sync_range_refresh_schedule']);
+        add_action(self::STATS_CLEANUP_HOOK, [$this, 'cleanup_bot_stats']);
+        add_action('admin_init', [$this, 'sync_bot_stats_cleanup_schedule']);
+    }
+
+    /**
+     * Keep the hourly task of the bot statistics scheduled.
+     *
+     * On admin_init, like the range refresh: a front-end request should not
+     * pay for a schedule lookup. Installations that scheduled it daily move
+     * to hourly: the task also writes the counters buffered in the object cache.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    public function sync_bot_stats_cleanup_schedule(): void
+    {
+        $scheduled = wp_next_scheduled(self::STATS_CLEANUP_HOOK);
+
+        if ($scheduled && 'hourly' !== wp_get_schedule(self::STATS_CLEANUP_HOOK)) {
+            wp_clear_scheduled_hook(self::STATS_CLEANUP_HOOK);
+            $scheduled = false;
+        }
+
+        if (!$scheduled) {
+            wp_schedule_event(time() + HOUR_IN_SECONDS, 'hourly', self::STATS_CLEANUP_HOOK);
+        }
+    }
+
+    /**
+     * Write buffered bot statistics and remove days beyond the retention.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    public function cleanup_bot_stats(): void
+    {
+        $stats = $this->bot_stats();
+        $stats->flush_buffer();
+        $stats->cleanup_old(Model_BotHit::RETENTION_DAYS);
+    }
+
+    /**
+     * The bot statistics model. Replaced in tests.
+     *
+     * @return Model_BotHit
+     * @since  3.11.5
+     */
+    protected function bot_stats(): Model_BotHit
+    {
+        return new Model_BotHit(Forge12_Security::getInstance());
     }
 
     /**
@@ -214,9 +273,19 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
         $claim = BotVerification::identify($user_agent);
 
         if ($claim !== null) {
-            $result = BotVerification::verify_claim($claim, $client_ip);
+            // Reverse DNS only within the site-wide budget (since 3.11.5): a
+            // sender with a fresh address per request made a blocking lookup
+            // per request. Past the budget a DNS-only claim stays unverified,
+            // which is let through like any visitor and accuses nobody.
+            $result = BotVerification::verify_claim_bounded($claim, $client_ip);
 
             $this->last_verification = $result;
+
+            // Counted here because only here is the verdict known. Name,
+            // vendor and counters; the address is not part of it. Buffered or
+            // sampled, never a row lock on every request (see Model_BotHit::record()).
+            $stats  = $this->bot_stats();
+            $weight = $stats->record((string) $result['claimed'], (string) $result['vendor'], (string) $result['verdict']);
 
             /**
              * Fires once a bot claim has been checked.
@@ -253,7 +322,7 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
             }
 
             if (!empty($settings['firewall_bot_block_fake_bots'])) {
-                $this->challenge_forged_claim($result, $user_agent, $ip_hash, $client_ip);
+                $this->challenge_forged_claim($result, $user_agent, $ip_hash, $client_ip, $stats, $weight);
             }
 
             return;
@@ -296,17 +365,24 @@ class Extension_Firewall_BotDetect extends BaseControllerComponent
      * @param array  $result     Verdict of BotVerification::verify_claim().
      * @param string $user_agent The User-Agent header value.
      * @param string $ip_hash    Hash of the client address.
-     * @param string $client_ip  The client address.
+     * @param string       $client_ip The client address.
+     * @param Model_BotHit $stats     Bot statistics of this request.
+     * @param int          $weight    What $stats->record() returned for this request.
      * @return void
      * @since  3.9.12
      */
-    private function challenge_forged_claim(array $result, string $user_agent, string $ip_hash, string $client_ip): void
+    private function challenge_forged_claim(array $result, string $user_agent, string $ip_hash, string $client_ip, Model_BotHit $stats, int $weight): void
     {
         Challenge_Flow::run($client_ip, $user_agent, [
+            'trigger'     => Challenge_Gate::TRIGGER_FAKE_BOT,
             'terminate'   => function (): void {
                 $this->terminate();
             },
-            'on_decision' => static function (array $decision) use ($result, $user_agent, $ip_hash): void {
+            'on_decision' => static function (array $decision) use ($result, $user_agent, $ip_hash, $stats, $weight): void {
+                // Only a request about to be shown the challenge or the help
+                // page gets here; one that holds a pass returned before.
+                $stats->record_challenge((string) $result['claimed'], $weight);
+
                 do_action('forge12_security/log', 'bot_blocked', sprintf(
                     /* translators: 1: bot name being impersonated, 2: how it was disproven */
                     __('Fake bot challenged: impersonating %1$s (disproven by %2$s)', 'forge12-security'),

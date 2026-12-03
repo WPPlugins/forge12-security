@@ -10,12 +10,13 @@ import useApi from '../hooks/useApi';
 import useSettings from '../hooks/useSettings';
 import { showToast } from '../components/Toast';
 import { ProBadge } from '../components/ProBadge';
+import { isProPresent } from '../utils/extensions';
 
 
 const Dashboard = () => {
     const { get } = useApi();
     const { settings, toggleModule } = useSettings();
-    const isLicensed = window.f12Security?.isLicensed ?? false;
+    const proPresent = isProPresent();
     const [stats, setStats] = useState(null);
     const [score, setScore] = useState(null);
     const [chartData, setChartData] = useState(null);
@@ -36,7 +37,7 @@ const Dashboard = () => {
             get('/dashboard/chart-data').catch(() => null),
             // Pro-only. Asked for on every dashboard load, it answered 404 on
             // every free site — swallowed here, but noisy in the console.
-            isLicensed ? get('/dashboard/stats-extended').catch(() => null) : Promise.resolve(null),
+            proPresent ? get('/dashboard/stats-extended').catch(() => null) : Promise.resolve(null),
             get('/scanner/file-integrity/status').catch(() => null),
         ]);
 
@@ -105,7 +106,7 @@ const Dashboard = () => {
             key: 'rate_limit',
             label: __('Rate Limiting', 'forge12-security'),
             description: __('Limits request frequency to prevent brute-force and DDoS attacks.', 'forge12-security'),
-            hint: __('Tracks how many requests each IP makes within a time window. IPs exceeding the limit are temporarily blocked. Configure thresholds in Settings.', 'forge12-security'),
+            hint: __('Tracks how many requests each IP makes within a time window. An address over the limit is asked to pass a check, or has the request refused until its count drops; it is not put on the block list. Configure thresholds under DDoS Protection.', 'forge12-security'),
         },
         {
             key: 'geoip',
@@ -114,14 +115,15 @@ const Dashboard = () => {
             hint: __('Uses the MaxMind GeoIP database to determine visitor location. Requires a GeoIP database to be installed (see Settings). Useful if your site only serves specific regions.', 'forge12-security'),
             // The lookup, the database and the country settings are all Pro.
             // The switch was here for everyone, and switching it on without a
-            // licence turned on nothing at all.
+            // licence turned on nothing at all. Shown when Pro is installed, not
+            // when a licence is: the code is Pro's, the licence is Pro's business.
             pro: true,
         },
         {
             key: 'ai_bots',
             label: __('AI Crawler Detection', 'forge12-security'),
             description: __('Recognises AI crawlers and records what they fetch.', 'forge12-security'),
-            hint: __('Identifies crawlers operated by AI companies and sorts them by purpose: model training, assistant fetches on behalf of a user, and AI search indexing. Detection and reporting are free; deciding whether each one is allowed, watched or blocked is part of Pro.', 'forge12-security'),
+            hint: __('Identifies crawlers operated by AI companies and sorts them by purpose: model training, assistant fetches on behalf of a user, and AI search indexing. You decide for each purpose or each crawler whether it is allowed, watched or blocked.', 'forge12-security'),
         },
         {
             key: '2fa',
@@ -365,7 +367,7 @@ const Dashboard = () => {
             <Card title={__('Security Modules', 'forge12-security')}>
                 <div className="f12-modules-grid">
                     {modules.map((mod) => {
-                        const locked = mod.pro && !isLicensed;
+                        const locked = mod.pro && !proPresent;
 
                         return (
                             <div key={mod.key} className={`f12-module-card${locked ? ' f12-module-card--locked' : ''}`}>

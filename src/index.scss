@@ -298,7 +298,9 @@
             small {
                 font-size: 10px;
                 color: var(--f12-muted-fg);
-                white-space: nowrap;
+                // Wraps instead of running under the sidebar edge: the German
+                // subtitle is longer than the column is wide.
+                overflow-wrap: anywhere;
             }
         }
     }
@@ -1671,6 +1673,29 @@
     &--5 {
         grid-template-columns: repeat(5, 1fr);
     }
+
+    // Zählkacheln (Scanner): so viele Spalten, wie nebeneinander passen, der
+    // Rest bricht in die nächste Zeile um. Feste sechs Spalten liefen auf
+    // Deutsch ("Datenbankbefunde") rechts aus dem Inhaltsbereich heraus.
+    &--stats {
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+
+        > * {
+            min-width: 0;
+            margin-bottom: 0;
+        }
+
+        .f12-stat {
+            flex-wrap: wrap;
+            gap: 4px 14px;
+        }
+
+        .f12-stat__label {
+            min-width: 0;
+            overflow-wrap: anywhere;
+            hyphens: auto;
+        }
+    }
 }
 
 @media (max-width: 1200px) {
@@ -1902,11 +1927,21 @@
 // =============================================================================
 .f12-page-header {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 8px 16px;
     margin-bottom: var(--f12-spacing-md);
 
     h2 {
+        margin: 0;
+        flex: 0 0 auto;
+    }
+
+    // Erklärsatz neben dem Titel: nimmt den Rest der Zeile und rutscht
+    // darunter, wenn daneben zu wenig Platz bleibt.
+    > p {
+        flex: 1 1 320px;
         margin: 0;
     }
 

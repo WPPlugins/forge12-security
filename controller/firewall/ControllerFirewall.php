@@ -106,6 +106,11 @@ class ControllerFirewall extends BaseController
     /**
      * Clean up expired rate limit entries via cron.
      *
+     * Keeps everything the longest configured window still sums. Until 3.11.5
+     * this kept twice the general window only, so with the REST or 404 window
+     * set longer, counters from the middle of that window were deleted and the
+     * limit acted later than configured.
+     *
      * @return void
      */
     public function cleanup_rate_limits(): void
@@ -115,11 +120,14 @@ class ControllerFirewall extends BaseController
         }
 
         $app = $this->get_app();
-        $settings = $app->get_settings();
-        $window = (int)($settings['rate_limit_window'] ?? 60);
+
+        // The same retention the sweep in the request path uses (since 3.11.5,
+        // see Extension_Firewall_RateLimit::sweep_due()); this run catches
+        // whatever the occasional sweep has not reached yet.
+        $max_age = Extension_Firewall_RateLimit::retention_seconds($app->get_settings());
 
         $model = new \Forge12\Security\Model\Model_RateLimit($app);
-        $model->cleanup_expired($window * 2);
+        $model->cleanup_expired($max_age);
     }
 
     /**

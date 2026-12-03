@@ -225,6 +225,48 @@ const ChallengeRequests = () => {
                     </div>
                 </div>
             </Card>
+            <Card title={__('When the check page goes unanswered', 'forge12-security')}>
+                <fieldset style={{ border: 0, margin: 0, padding: 0 }}>
+                    <legend className="f12-help-text" style={{ marginBottom: 12, padding: 0 }}>
+                        {__('What happens after the check page has been shown three times without an answer.', 'forge12-security')}
+                    </legend>
+                    <div style={{ display: 'grid', gap: 10, maxWidth: 640 }}>
+                        {[
+                            {
+                                value: 'pass',
+                                label: __('Let the page view through', 'forge12-security'),
+                                help: __('The default. Never after a honeypot hit or a false crawler claim, and never for anything but a page view, such as a login form being sent — those get the help page instead.', 'forge12-security'),
+                            },
+                            {
+                                value: 'help',
+                                label: __('Keep asking and offer the help page', 'forge12-security'),
+                                help: '',
+                            },
+                            {
+                                value: 'lock',
+                                label: __('Start the timeout', 'forge12-security'),
+                                help: __('Uses the length of the timeout set above. Never permanent.', 'forge12-security'),
+                            },
+                        ].map((option) => (
+                            <label key={option.value} htmlFor={`f12-challenge-unanswered-${option.value}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                                <input
+                                    id={`f12-challenge-unanswered-${option.value}`}
+                                    type="radio"
+                                    name="f12-challenge-unanswered"
+                                    value={option.value}
+                                    checked={(settings.challenge_unanswered_action || 'pass') === option.value}
+                                    onChange={() => saveSettings({ challenge_unanswered_action: option.value })}
+                                    style={{ marginTop: 3 }}
+                                />
+                                <span>
+                                    <strong>{option.label}</strong>
+                                    {option.help && <span className="f12-help-text" style={{ display: 'block' }}>{option.help}</span>}
+                                </span>
+                            </label>
+                        ))}
+                    </div>
+                </fieldset>
+            </Card>
             <Card title={__('Exceptions', 'forge12-security')}>
                 <p className="f12-help-text" style={{ marginBottom: 16 }}>
                     {__('Addresses and paths the check is never shown for. Every exception needs a reason and ends on its own after at most a year. An address range is at least a /24 (IPv4) or a /48 (IPv6), so one entry cannot switch the check off for a provider\'s whole network.', 'forge12-security')}

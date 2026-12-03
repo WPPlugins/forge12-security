@@ -15,6 +15,7 @@ use Forge12\Security\Core\BlockPage;
 use Forge12\Security\Core\BotVerification;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\TrustedIPs;
+use Forge12\Security\Core\TrustedProxies;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_IPBlock;
 
@@ -107,25 +108,38 @@ class Extension_Firewall_IPBlock extends BaseControllerComponent
         // Check cache first
         $cached_blocks = wp_cache_get('f12sec_ip_blocks', 'forge12-security');
         if ($cached_blocks === false) {
-            $model = new Model_IPBlock($app);
-            $blocked_items = $model->get_all(10000);
+            // Only rows in force, and none of the types the request limit, the
+            // lockout and the decoy URLs wrote before 3.10.0: those are no
+            // decision of the operator.
             $cached_blocks = [];
-            foreach ($blocked_items as $item) {
-                // What the request limit, the lockout and the decoy URLs wrote before 3.10.0 is no decision of the operator.
-                if (in_array($item->get_property_value('block_type'), Model_IPBlock::AUTOMATIC_TYPES, true)) {
-                    continue;
-                }
-
-                $cached_blocks[$item->get_property_value('ip_hash')] = [
-                    'expires_at' => $item->get_property_value('expires_at'),
-                    'reason'     => $item->get_property_value('reason'),
+            foreach ((new Model_IPBlock($app))->get_enforced() as $row) {
+                $hash  = (string) ($row['ip_hash'] ?? '');
+                $entry = [
+                    'expires_at' => $row['expires_at'] ?? null,
+                    'reason'     => (string) ($row['reason'] ?? ''),
                     // Needed to answer "how long has this address been refused",
                     // which decides whether a crawler is still being defended
                     // against or already being removed from the index.
-                    'created_at' => $item->get_property_value('created_at'),
+                    'created_at' => (string) ($row['created_at'] ?? ''),
                 ];
+
+                // One slot per address, and the strongest row keeps it. Until
+                // 3.11.5 every row overwrote the slot, so whichever came last
+                // decided, and an expired row could lift a permanent block.
+                if (!isset($cached_blocks[$hash]) || self::outlasts($entry, $cached_blocks[$hash])) {
+                    $cached_blocks[$hash] = $entry;
+                }
             }
             wp_cache_set('f12sec_ip_blocks', $cached_blocks, 'forge12-security', 300);
+        }
+
+        // An IPv6 visitor is also looked up by his /64 (since 3.11.5): a block
+        // on one address of it was beaten by taking the next one. A row keyed
+        // on the full address, as written before, still applies.
+        $net_hash = $anonymizer->hash_ip(Extension_GDPR_IPAnonymizer::network_key($client_ip));
+
+        if (!isset($cached_blocks[$ip_hash]) && $net_hash !== $ip_hash && isset($cached_blocks[$net_hash])) {
+            $ip_hash = $net_hash;
         }
 
         if (isset($cached_blocks[$ip_hash])) {
@@ -218,12 +232,16 @@ class Extension_Firewall_IPBlock extends BaseControllerComponent
 
         /** @var ControllerGDPR $gdpr */
         $gdpr = $app->get_controller(ControllerGDPR::class);
-        $ip_data = ['hash' => hash_hmac('sha256', $ip, wp_salt('auth')), 'encrypted' => ''];
+
+        // An IPv6 address is blocked as its /64 (since 3.11.5), which is what
+        // one sender holds. The stored row then names the /64, not the address.
+        $key     = Extension_GDPR_IPAnonymizer::network_key($ip);
+        $ip_data = ['hash' => hash_hmac('sha256', $key, wp_salt('auth')), 'encrypted' => ''];
 
         if ($gdpr) {
             $anonymizer = $gdpr->get_extension('ip_anonymizer');
             if ($anonymizer) {
-                $ip_data = $anonymizer->process_ip($ip);
+                $ip_data = $anonymizer->process_ip($key);
             }
         }
 
@@ -315,45 +333,105 @@ class Extension_Firewall_IPBlock extends BaseControllerComponent
         );
     }
 
+    /**
+     * Whether a stored address hash stands for the visitor making this request.
+     *
+     * For every place that blocks by hash rather than by address, such as a
+     * log line, so it can refuse to lock the operator out of his own site the
+     * way the block list page does. Compares against the full address and,
+     * for IPv6, against the /64 a block is stored under.
+     *
+     * @param string $hash The stored hash of the address to be blocked.
+     * @return bool True when blocking it would block this request.
+     * @since  3.11.5
+     */
+    public static function is_own_address_hash(string $hash): bool
+    {
+        $gdpr       = Forge12_Security::getInstance()->get_controller(ControllerGDPR::class);
+        $anonymizer = $gdpr ? $gdpr->get_extension('ip_anonymizer') : null;
+
+        if (!$anonymizer || '' === $hash) {
+            return false;
+        }
+
+        $own = (string) $anonymizer->get_client_ip();
+
+        if ('' === $own) {
+            return false;
+        }
+
+        return hash_equals($anonymizer->hash_ip($own), $hash)
+            || hash_equals($anonymizer->hash_ip(Extension_GDPR_IPAnonymizer::network_key($own)), $hash);
+    }
+
+    /**
+     * Whether one block lasts longer than another.
+     *
+     * @param array $candidate A cached block with expires_at.
+     * @param array $current   The block that holds the slot.
+     * @return bool True when the candidate should take the slot.
+     */
+    private static function outlasts(array $candidate, array $current): bool
+    {
+        if (empty($current['expires_at'])) {
+            return false;
+        }
+
+        if (empty($candidate['expires_at'])) {
+            return true;
+        }
+
+        return (int) strtotime((string) $candidate['expires_at']) > (int) strtotime((string) $current['expires_at']);
+    }
+
+    /**
+     * Whether an address matches one line of the allowlist.
+     *
+     * A line that is not a well-formed block matches nothing. Until 3.11.5 the
+     * mask was read with (int): `1.2.3.4/` and `/abc` became length 0 and let
+     * every address past the block list, and `/33` shifted by a negative
+     * number and ended every request of a visitor with an ArithmeticError.
+     *
+     * @param string $ip   The client address.
+     * @param string $cidr One line of the list, trimmed.
+     * @return bool
+     */
     private function ip_in_cidr(string $ip, string $cidr): bool
     {
         if (!str_contains($cidr, '/')) {
             return $ip === $cidr;
         }
 
-        [$subnet, $mask] = explode('/', $cidr, 2);
-        $mask = (int) $mask;
+        return BotVerification::is_valid_cidr($cidr) && BotVerification::ip_in_cidr($ip, $cidr);
+    }
 
-        if (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $ip_long = ip2long($ip);
-            $subnet_long = ip2long($subnet);
-            if ($ip_long === false || $subnet_long === false) {
-                return false;
+    /**
+     * The lines of an address list that are neither an address nor a block.
+     *
+     * For the settings endpoint, which has to refuse such a list rather than
+     * store it; the request path skips the same lines on its own. Empty lines
+     * and lines starting with `#` are not entries and are never reported.
+     *
+     * @param string $raw The list, one entry per line.
+     * @return string[] The offending lines, trimmed, in their original order.
+     * @since  3.11.5
+     */
+    public static function invalid_list_entries(string $raw): array
+    {
+        $invalid = [];
+
+        foreach (preg_split('/\r\n|\r|\n/', $raw) ?: [] as $line) {
+            $line = trim($line);
+
+            if ('' === $line || 0 === strpos($line, '#')) {
+                continue;
             }
-            $mask_long = -1 << (32 - $mask);
-            return ($ip_long & $mask_long) === ($subnet_long & $mask_long);
+
+            if (!TrustedProxies::is_valid_entry($line)) {
+                $invalid[] = $line;
+            }
         }
 
-        if (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $ip_bin = inet_pton($ip);
-            $subnet_bin = inet_pton($subnet);
-            if ($ip_bin === false || $subnet_bin === false) {
-                return false;
-            }
-            $full_bytes = intdiv($mask, 8);
-            $partial_bits = $mask % 8;
-            if (substr($ip_bin, 0, $full_bytes) !== substr($subnet_bin, 0, $full_bytes)) {
-                return false;
-            }
-            if ($partial_bits > 0 && $full_bytes < strlen($ip_bin)) {
-                $mask_byte = 0xFF << (8 - $partial_bits);
-                if ((ord($ip_bin[$full_bytes]) & $mask_byte) !== (ord($subnet_bin[$full_bytes]) & $mask_byte)) {
-                    return false;
-                }
-            }
-            return true;
-        }
-
-        return false;
+        return $invalid;
     }
 }

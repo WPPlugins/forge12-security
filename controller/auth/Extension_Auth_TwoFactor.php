@@ -10,6 +10,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Forge12\Security\Core\AtomicTransient;
 use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Forge12_Security;
@@ -43,6 +44,18 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
     /** @var int Wrong codes a single pending login tolerates before it dies. */
     const PENDING_MAX_TRIES = 5;
 
+    /** @var int Priority of check_2fa on `authenticate`; the second step runs what comes after it. */
+    const AUTHENTICATE_PRIORITY = 99;
+
+    /** @var int Second-factor attempts one account gets per window, across all addresses. */
+    const ACCOUNT_MAX_ATTEMPTS = 10;
+
+    /** @var int Length of that window in seconds. */
+    const ACCOUNT_WINDOW = 900;
+
+    /** @var string Transient prefix of the attempt count per account (AtomicTransient). */
+    const ACCOUNT_ATTEMPTS_PREFIX = 'f12sec_2fa_tries_';
+
     /** @var string Admin page slug carrying the enrolment screen for every role. */
     const ENROLMENT_SLUG = 'f12-security-2fa';
 
@@ -67,7 +80,7 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
         // code. login_form_login fires in wp-login.php just ahead of that.
         add_action('login_form_login', [$this, 'complete_second_step'], 5);
 
-        add_filter('authenticate', [$this, 'check_2fa'], 99, 3);
+        add_filter('authenticate', [$this, 'check_2fa'], self::AUTHENTICATE_PRIORITY, 3);
         add_action('show_user_profile', [$this, 'render_user_profile_section']);
         add_action('edit_user_profile', [$this, 'render_user_profile_section']);
 
@@ -176,7 +189,7 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
             '2fa_enforcement_started',
             sprintf(
                 /* translators: 1: username, 2: number of grace days */
-                __('2FA enforcement started for user %1$s (%2$d day grace period)', 'forge12-security'),
+                _n('2FA enforcement started for user %1$s (grace period of %2$d day)', '2FA enforcement started for user %1$s (grace period of %2$d days)', (int) $this->get_grace_period_days(), 'forge12-security'),
                 $user_login,
                 $this->get_grace_period_days()
             ),
@@ -394,7 +407,15 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
         // the login and ask for the second factor alone.
         if ('' === $code) {
             if ($this->is_interactive_login()) {
-                $this->render_second_step($this->open_pending_login($user->ID), '');
+                $ticket = $this->park_login($user, $username, $password);
+
+                if (is_wp_error($ticket)) {
+                    // Refused by a later filter: wp_signon() takes it from here
+                    // exactly as it would without 2FA.
+                    return $ticket;
+                }
+
+                $this->render_second_step($ticket, '');
                 // render_second_step() ends the request.
             }
 
@@ -437,6 +458,31 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
             return new \WP_Error(
                 'f12_2fa_invalid',
                 __('Invalid authentication code.', 'forge12-security')
+            );
+        }
+
+        // Counted for the account before anything is checked, and in one
+        // statement, so parallel requests cannot each find the count below the
+        // limit. Without this the only limits were per address and per pending
+        // login, and an attacker holding the password spreads the guesses over
+        // as many of both as it takes (F12S-38).
+        $attempt = $this->claim_account_attempt($user->ID);
+
+        if ($attempt > self::ACCOUNT_MAX_ATTEMPTS) {
+            if (self::ACCOUNT_MAX_ATTEMPTS + 1 === $attempt) {
+                do_action(
+                    'forge12_security/log',
+                    '2fa_bruteforce',
+                    /* translators: %s: username */
+                    sprintf(__('Too many wrong authentication codes, second factor locked for user: %s', 'forge12-security'), $user->user_login),
+                    'high',
+                    [LogText::KEY => LogText::of('Too many wrong authentication codes, second factor locked for user: %s', [$user->user_login])]
+                );
+            }
+
+            return new \WP_Error(
+                'f12_2fa_locked',
+                __('Too many wrong codes for this account. Please try again later.', 'forge12-security')
             );
         }
 
@@ -524,6 +570,7 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
         }
 
         $this->migrate_secret($user->ID, (string) $entry->get_property_value('secret_encrypted'), $secret);
+        $this->reset_account_attempts($user->ID);
 
         // last_used is written by whichever branch got here: consume_timeslice()
         // for a TOTP, verify_recovery_code() for a recovery code. Stamping it a
@@ -538,6 +585,42 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
         );
 
         return true;
+    }
+
+    /**
+     * Count one second-factor attempt for an account and return the count.
+     *
+     * One statement for increment and window change (AtomicTransient), so
+     * parallel requests cannot each find the count below the limit. A window
+     * that has ended starts again at one. A database that refuses that
+     * statement (the SQLite drop-in, for one) is counted the slow way rather
+     * than read as "over the limit": that read locked every account with a
+     * second factor out for good.
+     *
+     * Where set_transient() fails as well, every attempt counts as the first
+     * and the account limit does not hold. The limits per address
+     * (Extension_Auth_LoginProtection) and per pending login count through
+     * the same transient store, so they do not hold then either.
+     *
+     * @param int $user_id The account.
+     * @return int Attempts in the current window, including this one.
+     * @since  3.11.5
+     */
+    private function claim_account_attempt(int $user_id): int
+    {
+        return AtomicTransient::increment(self::ACCOUNT_ATTEMPTS_PREFIX . $user_id, self::ACCOUNT_WINDOW);
+    }
+
+    /**
+     * Forget the attempts of an account after a second factor that held.
+     *
+     * @param int $user_id The account.
+     * @return void
+     * @since  3.11.5
+     */
+    private function reset_account_attempts(int $user_id): void
+    {
+        delete_transient(self::ACCOUNT_ATTEMPTS_PREFIX . $user_id);
     }
 
     /**
@@ -564,21 +647,50 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
      * says "this account got past step one", it dies after five minutes or five
      * wrong codes, and it is spent the moment it works.
      *
-     * @param int $user_id The account that passed step one.
+     * @param int      $user_id The account that passed step one.
+     * @param string[] $checked Later authenticate callbacks that already passed in step one.
      * @return string The token to put in the form.
      * @since  3.6.2
      */
-    private function open_pending_login(int $user_id): string
+    private function open_pending_login(int $user_id, array $checked = []): string
     {
         $token = wp_generate_password(40, false, false);
 
         set_transient(
             self::PENDING_PREFIX . hash('sha256', $token),
-            ['user_id' => $user_id, 'tries' => 0],
+            ['user_id' => $user_id, 'tries' => 0, 'checked' => array_values($checked)],
             self::PENDING_TTL
         );
 
         return $token;
+    }
+
+    /**
+     * Step one of an interactive login: ask the rest of the chain, then park it.
+     *
+     * check_2fa() stops the authenticate chain at its own priority to draw the
+     * code form, so the callbacks above it are asked here, while the request
+     * still is the password form they were written for — with its fields, the
+     * login name and the password. A captcha or a limiter reading its own field
+     * gets that field; an account ban gets the account. Which callbacks passed
+     * is kept with the ticket, so the second step does not ask them again with
+     * a form that lacks their fields (F12S-55).
+     *
+     * @param \WP_User $user     The account whose password is proven.
+     * @param string   $username The submitted login name.
+     * @param string   $password The submitted password.
+     * @return string|\WP_Error The ticket, or the refusal of a later callback.
+     * @since  3.11.5
+     */
+    private function park_login(\WP_User $user, string $username, string $password)
+    {
+        [$result, $checked] = $this->run_remaining_authenticate_filters($user, $username, $password, []);
+
+        if (is_wp_error($result)) {
+            return $result;
+        }
+
+        return $this->open_pending_login($user->ID, $checked);
     }
 
     /**
@@ -637,6 +749,13 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
             // second factor is the one credential nobody is rate limited on.
             do_action('wp_login_failed', $user->user_login, $verdict);
 
+            // The account is locked: this half-finished login cannot succeed
+            // any more, so it ends here rather than asking again.
+            if ('f12_2fa_locked' === $verdict->get_error_code()) {
+                delete_transient($key);
+                $this->render_expired_step($verdict->get_error_message());
+            }
+
             $pending['tries'] = (int) $pending['tries'] + 1;
 
             if ($pending['tries'] >= self::PENDING_MAX_TRIES) {
@@ -649,6 +768,22 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
         }
 
         delete_transient($key);
+
+        // What wp_signon() would still have asked. Step one stopped inside the
+        // authenticate chain to draw the code form, so everything hung on it
+        // after this extension — account bans, account locks of other plugins
+        // — never ran for an interactive 2FA login (F12S-55). Those were asked
+        // in step one with the password form (park_login()); only a callback
+        // that has not passed there is asked now. Asking a captcha again here
+        // would lock out every 2FA account: this form carries none of its
+        // fields. Answered the way wp_signon() answers a refusal.
+        $checked = isset($pending['checked']) && is_array($pending['checked']) ? $pending['checked'] : [];
+        [$authenticated] = $this->run_remaining_authenticate_filters($user, $user->user_login, '', $checked);
+
+        if (is_wp_error($authenticated)) {
+            do_action('wp_login_failed', $user->user_login, $authenticated);
+            $this->render_expired_step($authenticated->get_error_message());
+        }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- carried through from the form the plugin drew itself; both values are validated below.
         $remember = !empty($_POST['rememberme']);
@@ -690,6 +825,112 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
 
         wp_safe_redirect($redirect_to);
         exit;
+    }
+
+    /**
+     * Run the authenticate callbacks that come after this extension's own.
+     *
+     * Only those above AUTHENTICATE_PRIORITY. The ones up to it ran in step
+     * one and passed — the password, the behaviour check, the honeypot — and
+     * would refuse the second-step form, which carries none of their fields.
+     * Each gets the user as the chain so far, the login name and the password
+     * the caller has: the real one in step one, an empty one in step two.
+     * Callbacks named in $skip already passed in step one and are left out.
+     *
+     * @param \WP_User $user     The account in question.
+     * @param string   $username The login name to hand on.
+     * @param string   $password The password to hand on ('' in step two).
+     * @param string[] $skip     Identifiers of callbacks not to ask again.
+     * @return array{0: \WP_User|\WP_Error, 1: string[]} The same account or the
+     *         refusal of a callback, and the identifiers of the callbacks asked.
+     * @since  3.11.5
+     */
+    private function run_remaining_authenticate_filters(\WP_User $user, string $username, string $password, array $skip): array
+    {
+        global $wp_filter;
+
+        $hook = $wp_filter['authenticate'] ?? null;
+
+        if (!$hook instanceof \WP_Hook) {
+            return [$user, []];
+        }
+
+        $callbacks = $hook->callbacks;
+        ksort($callbacks, SORT_NUMERIC);
+
+        $result = $user;
+        $args = [$username, $password];
+        $asked = [];
+
+        foreach ($callbacks as $priority => $group) {
+            if ((int) $priority <= self::AUTHENTICATE_PRIORITY) {
+                continue;
+            }
+
+            foreach ($group as $callback) {
+                $id = self::callback_id((int) $priority, $callback['function']);
+
+                if (in_array($id, $skip, true)) {
+                    continue;
+                }
+
+                $asked[] = $id;
+                $accepted = max(1, (int) ($callback['accepted_args'] ?? 1));
+                $result = call_user_func_array($callback['function'], array_slice(array_merge([$result], $args), 0, $accepted));
+            }
+        }
+
+        if (is_wp_error($result)) {
+            return [$result, $asked];
+        }
+
+        // Anything but the same account is a refusal: no callback gets to
+        // swap the user the second factor was proven for.
+        if (!$result instanceof \WP_User || (int) $result->ID !== (int) $user->ID) {
+            return [
+                new \WP_Error(
+                    'f12_2fa_refused',
+                    __('<strong>Error:</strong> This sign-in was refused.', 'forge12-security')
+                ),
+                $asked,
+            ];
+        }
+
+        return [$result, $asked];
+    }
+
+    /**
+     * Name an authenticate callback the same way in both login requests.
+     *
+     * WordPress' own key for a callback (_wp_filter_build_unique_id) is built
+     * from spl_object_hash() and need not survive into the next request, so
+     * the ticket stores this instead: priority, then function name, class and
+     * method, or file and line of a closure. Hashed, to keep the transient
+     * small and free of paths.
+     *
+     * @param int   $priority The priority the callback is hooked at.
+     * @param mixed $function The callable as WP_Hook holds it.
+     * @return string
+     * @since  3.11.5
+     */
+    private static function callback_id(int $priority, $function): string
+    {
+        $name = '';
+
+        if (is_string($function)) {
+            $name = $function;
+        } elseif (is_array($function) && 2 === count($function)) {
+            $target = reset($function);
+            $method = end($function);
+            $name = (is_object($target) ? get_class($target) : (string) $target) . '::' . (string) $method;
+        } elseif ($function instanceof \Closure) {
+            $reflection = new \ReflectionFunction($function);
+            $name = 'closure:' . $reflection->getFileName() . ':' . $reflection->getStartLine();
+        } elseif (is_object($function)) {
+            $name = get_class($function) . '::__invoke';
+        }
+
+        return hash('sha256', $priority . '|' . $name);
     }
 
     /**
@@ -904,6 +1145,33 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
     }
 
     /**
+     * Issuer shown in the authenticator app for a new enrolment.
+     *
+     * The site's host (from home_url(), so each multisite subsite names itself),
+     * falling back to the site title and finally to the plugin name. Only new
+     * enrolments use it; the issuer is not part of the TOTP code, so existing
+     * app entries keep working.
+     *
+     * @return string Issuer without colons (the Key URI format reserves them).
+     */
+    private function get_totp_issuer(): string
+    {
+        $candidates = [
+            (string) wp_parse_url(home_url(), PHP_URL_HOST),
+            wp_specialchars_decode((string) get_bloginfo('name'), ENT_QUOTES),
+        ];
+
+        foreach ($candidates as $candidate) {
+            $candidate = trim(str_replace(':', '', $candidate));
+            if ('' !== $candidate) {
+                return $candidate;
+            }
+        }
+
+        return 'Forge12 Security';
+    }
+
+    /**
      * Set up two-factor authentication for a user (generates secret, QR data, and recovery codes).
      *
      * The secret is stored encrypted in the database. The record is saved with is_enabled = 0
@@ -922,15 +1190,19 @@ class Extension_Auth_TwoFactor extends BaseControllerComponent
             );
         }
 
-        $tfa = new \RobThree\Auth\TwoFactorAuth('Forge12 Security');
+        $issuer = $this->get_totp_issuer();
+        $tfa = new \RobThree\Auth\TwoFactorAuth($issuer);
         $secret = $tfa->createSecret();
 
         // Encrypt the secret for database storage.
         $encrypted = $this->encrypt_secret($secret);
 
-        // Build the otpauth:// URI for QR code generation.
+        // Build the otpauth:// URI for QR code generation. The label carries the
+        // issuer as prefix ("<issuer>:<account>"), as the Key URI format expects,
+        // so apps that ignore the issuer parameter still show the site.
         $user = get_userdata($user_id);
-        $label = $user ? $user->user_email : 'user-' . $user_id;
+        $account = $user ? $user->user_email : 'user-' . $user_id;
+        $label = $issuer . ':' . $account;
         $otpauth_uri = $tfa->getQRText($label, $secret);
 
         // Generate 10 plain-text recovery codes and their hashed counterparts.

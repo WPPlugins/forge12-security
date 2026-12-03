@@ -512,7 +512,7 @@ class Extension_Scanner_UpdateGuard extends BaseControllerComponent
                 'update_integrity_failed',
                 sprintf(
                     /* translators: 1: plugin slug, 2: version, 3: number of files */
-                    __('After updating %1$s to %2$s, %3$d file(s) do not match what WordPress.org published.', 'forge12-security'),
+                    _n('After updating %1$s to %2$s, %3$d file does not match what WordPress.org published.', 'After updating %1$s to %2$s, %3$d files do not match what WordPress.org published.', count($result['changed']) + count($result['missing']) + count($result['extra_code']), 'forge12-security'),
                     $slug,
                     $result['version'],
                     count($result['changed']) + count($result['missing']) + count($result['extra_code'])

@@ -300,21 +300,23 @@ class Extension_Hardening_SilentShieldSignals extends BaseControllerComponent
         $kinds = implode(', ', $parts);
 
         if ($ok) {
-            $template = 'SilentShield: %1$d hints sent to the service (%2$s)';
+            $single   = 'SilentShield: %1$d hint sent to the service (%2$s)';
+            $plural   = 'SilentShield: %1$d hints sent to the service (%2$s)';
             /* translators: 1: number of items, 2: kinds and counts such as "bot 3, good_bot 1" */
-            $message  = sprintf(__('SilentShield: %1$d hints sent to the service (%2$s)', 'forge12-security'), $count, $kinds);
+            $message  = sprintf(_n('SilentShield: %1$d hint sent to the service (%2$s)', 'SilentShield: %1$d hints sent to the service (%2$s)', (int) $count, 'forge12-security'), $count, $kinds);
             $event    = 'silentshield_signals_sent';
             $severity = 'info';
         } else {
-            $template = 'SilentShield: %1$d hints could not be sent and were dropped (%2$s)';
+            $single   = 'SilentShield: %1$d hint could not be sent and was dropped (%2$s)';
+            $plural   = 'SilentShield: %1$d hints could not be sent and were dropped (%2$s)';
             /* translators: 1: number of items, 2: kinds and counts such as "bot 3, good_bot 1" */
-            $message  = sprintf(__('SilentShield: %1$d hints could not be sent and were dropped (%2$s)', 'forge12-security'), $count, $kinds);
+            $message  = sprintf(_n('SilentShield: %1$d hint could not be sent and was dropped (%2$s)', 'SilentShield: %1$d hints could not be sent and were dropped (%2$s)', (int) $count, 'forge12-security'), $count, $kinds);
             $event    = 'silentshield_signals_failed';
             $severity = 'warning';
         }
 
         do_action('forge12_security/log', $event, $message, $severity, [
-            \Forge12\Security\Core\LogText::KEY => \Forge12\Security\Core\LogText::of($template, [$count, $kinds]),
+            \Forge12\Security\Core\LogText::KEY => \Forge12\Security\Core\LogText::plural($single, $plural, (int) $count, [$count, $kinds]),
             'summary' => $summary,
             'count'   => $count,
         ]);

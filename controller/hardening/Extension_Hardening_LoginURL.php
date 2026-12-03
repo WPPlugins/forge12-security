@@ -45,6 +45,13 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
     private const TICKET_LIFETIME = 300;
 
     /**
+     * Cookie carrying the browser's half of the ticket.
+     *
+     * @since 3.11.5
+     */
+    public const TICKET_COOKIE = 'f12sec_login_ticket';
+
+    /**
      * The configured slug, without slashes.
      *
      * @var string
@@ -150,8 +157,10 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
             return $this->paths;
         }
 
+        // Normalised the same way as the request path, so both sides of every
+        // comparison below speak the same spelling.
         $path_of = static function (string $url): string {
-            return rtrim((string) (wp_parse_url($url, PHP_URL_PATH) ?: ''), '/');
+            return self::normalize_path((string) (wp_parse_url($url, PHP_URL_PATH) ?: ''));
         };
 
         $site = $path_of(site_url());
@@ -194,13 +203,14 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
      */
     public function guard_login(): void
     {
-        // As sent. sanitize_text_field() decodes percent escapes, and the whole
-        // question here is which path was actually requested — /wp-%6Cogin.php
-        // must be recognised as wp-login.php, not turned into it after the
-        // comparison has already been made.
+        // Read as sent, then brought into the form the web server used to pick
+        // the file. Compared raw, /wp-%6Cogin.php, //wp-login.php and
+        // /wp-login.php/x all ran wp-login.php while matching nothing here,
+        // and //wp-admin/ reached auth_redirect(), whose Location header
+        // names the hidden address (F12S-36). wp_parse_url() is not used for
+        // the path: it reads //wp-login.php as a host name.
         $request_uri = RequestInput::uri();
-        $parsed = wp_parse_url($request_uri);
-        $path = rtrim((string) ($parsed['path'] ?? ''), '/');
+        $path = self::normalize_path($request_uri);
         $paths = $this->paths();
 
         // wp-admin for anonymous visitors is the other half of the same door:
@@ -232,13 +242,14 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
         // The custom address itself: hand out a short-lived ticket and load the
         // login page in place.
         if ($path === $paths['slug']) {
-            set_transient($this->ticket_key(), 1, self::TICKET_LIFETIME);
+            $this->issue_ticket();
             require_once PathMap::abspath() . 'wp-login.php';
             exit;
         }
 
-        if (in_array($path, [$paths['login'], $paths['login_bare']], true)) {
-            $query = (string) ($parsed['query'] ?? '');
+        if ($this->is_login_request($path, $paths)) {
+            $query_at = strpos($request_uri, '?');
+            $query = false === $query_at ? '' : substr($request_uri, $query_at + 1);
             parse_str($query, $params);
 
             // Password-protected posts post here and have nothing to do with
@@ -253,12 +264,72 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
                 return;
             }
 
-            if (get_transient($this->ticket_key())) {
+            if ($this->has_ticket()) {
                 return;
             }
 
             $this->send_404();
         }
+    }
+
+    /**
+     * Bring a request path into the form the web server resolves it in.
+     *
+     * Query and fragment cut off, percent escapes decoded once (as the server
+     * decodes them once), backslashes read as slashes (IIS does), repeated
+     * slashes folded, dot segments resolved, lower case (case-insensitive file
+     * systems run /WP-LOGIN.PHP too), and no trailing slash.
+     *
+     * @param string $uri The request URI or path, as sent.
+     * @return string The normalised path, '' for the root.
+     * @since  3.11.5
+     */
+    public static function normalize_path(string $uri): string
+    {
+        $path = substr($uri, 0, strcspn($uri, '?#'));
+        $path = str_replace('\\', '/', rawurldecode($path));
+
+        $segments = [];
+
+        foreach (explode('/', $path) as $segment) {
+            if ('' === $segment || '.' === $segment) {
+                continue;
+            }
+
+            if ('..' === $segment) {
+                array_pop($segments);
+                continue;
+            }
+
+            $segments[] = $segment;
+        }
+
+        return rtrim(strtolower('/' . implode('/', $segments)), '/');
+    }
+
+    /**
+     * Whether this request runs wp-login.php.
+     *
+     * The normalised path, with anything behind wp-login.php (PATH_INFO)
+     * counted as the same script, and the script the server says it is
+     * running (SCRIPT_NAME) for the spellings no path rule foresees.
+     *
+     * @param string               $path  The normalised request path.
+     * @param array<string, mixed> $paths The path table.
+     * @return bool
+     * @since  3.11.5
+     */
+    private function is_login_request(string $path, array $paths): bool
+    {
+        $login = (string) $paths['login'];
+
+        if ($path === $paths['login_bare'] || str_starts_with($path . '/', $login . '/')) {
+            return true;
+        }
+
+        $script = self::normalize_path(RequestInput::uri('SCRIPT_NAME'));
+
+        return '' !== $script && str_starts_with($script . '/', $login . '/');
     }
 
     /**
@@ -345,20 +416,74 @@ class Extension_Hardening_LoginURL extends BaseControllerComponent
     }
 
     /**
-     * Transient key identifying the visitor who came through the custom address.
+     * Hand the visitor at the custom address a ticket for wp-login.php.
      *
-     * Keyed on address and User-Agent, signed with a secret this plugin owns.
-     * Not wp_salt('auth'): that salt signs session cookies, and nothing outside
-     * WordPress's own authentication has any business deriving values from it.
+     * Two halves, and both are needed: a random value in a cookie, kept by
+     * the browser that came through the custom address, and a transient on
+     * the server keyed on that value together with address and User-Agent.
+     * Address and User-Agent alone were the whole ticket until F12S-56, and
+     * behind a CDN edge or a carrier NAT many visitors share both — every one
+     * of them could reach wp-login.php for five minutes after somebody else
+     * had used the custom address. WordPress refuses a login without cookies
+     * anyway, so asking for one here costs nobody a login.
      *
+     * @return string The cookie value.
+     * @since  3.11.5
+     */
+    private function issue_ticket(): string
+    {
+        $token = wp_generate_password(32, false, false);
+
+        set_transient($this->ticket_key($token), 1, self::TICKET_LIFETIME);
+
+        if (!headers_sent()) {
+            setcookie(self::TICKET_COOKIE, $token, [
+                'expires'  => time() + self::TICKET_LIFETIME,
+                'path'     => SITECOOKIEPATH,
+                'domain'   => (string) COOKIE_DOMAIN,
+                'secure'   => is_ssl(),
+                'httponly' => true,
+                'samesite' => 'Lax',
+            ]);
+        }
+
+        return $token;
+    }
+
+    /**
+     * Whether this browser holds a live ticket from the custom address.
+     *
+     * @return bool
+     * @since  3.11.5
+     */
+    private function has_ticket(): bool
+    {
+        $token = isset($_COOKIE[self::TICKET_COOKIE]) ? sanitize_text_field(wp_unslash($_COOKIE[self::TICKET_COOKIE])) : '';
+
+        if (1 !== preg_match('/^[A-Za-z0-9]{32}$/D', $token)) {
+            return false;
+        }
+
+        return (bool) get_transient($this->ticket_key($token));
+    }
+
+    /**
+     * Transient key for one ticket.
+     *
+     * Keyed on the browser's random half, the address and the User-Agent,
+     * signed with a secret this plugin owns. Not wp_salt('auth'): that salt
+     * signs session cookies, and nothing outside WordPress's own
+     * authentication has any business deriving values from it.
+     *
+     * @param string $token The random half held by the browser.
      * @return string The transient key.
      * @since  3.5.0
      */
-    private function ticket_key(): string
+    private function ticket_key(string $token): string
     {
         $ip = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '';
         $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
 
-        return 'f12sec_login_ticket_' . hash_hmac('sha256', $ip . '|' . $ua, Secret::get('login_url'));
+        return 'f12sec_login_ticket_' . hash_hmac('sha256', $token . '|' . $ip . '|' . $ua, Secret::get('login_url'));
     }
 }

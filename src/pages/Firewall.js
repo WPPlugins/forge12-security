@@ -11,12 +11,15 @@ import useSettings from '../hooks/useSettings';
 import { Search, Sparkles, GraduationCap } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import BotVerification from '../components/BotVerification';
+import BotStatistics from '../components/BotStatistics';
 import Egress from '../components/Egress';
 import Shield from '../components/Shield';
 import FileBlocks from '../components/FileBlocks';
+import AddressListField from '../components/AddressListField';
 import ChallengeRequests from '../components/ChallengeRequests';
 import { ProBadge, ProUpsell } from '../components/ProBadge';
 import { formatStoredDate } from '../utils/datetime';
+import { isProPresent } from '../utils/extensions';
 
 
 const isCustomRule = (rule) => rule.rule_group === 'custom';
@@ -37,7 +40,7 @@ const toNumber = (value) => {
 const Firewall = () => {
     const { get, post, patch, del } = useApi();
     const { settings, saveSettings } = useSettings();
-    const isLicensed = window.f12Security?.isLicensed ?? false;
+    const proPresent = isProPresent();
 
     // IP Blocks state
     const [ipBlocks, setIpBlocks] = useState({ items: [], total: 0 });
@@ -74,6 +77,9 @@ const Firewall = () => {
     const [learningDuration, setLearningDuration] = useState(7);
     const [learningMinSeen, setLearningMinSeen] = useState(3);
     const [learningLoading, setLearningLoading] = useState(false);
+    // The answer to the last "Generate", kept on screen: when matches were
+    // left out, the reason is too long for a toast and worth reading (F12S-32).
+    const [learningResult, setLearningResult] = useState(null);
 
     // Dashboard state
     const [fwStats, setFwStats] = useState(null);
@@ -104,6 +110,21 @@ const Firewall = () => {
     const [bulkLoading, setBulkLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [savingGeoip, setSavingGeoip] = useState(false);
+
+    // The Save button of a settings card. saveSettings() answers false when
+    // the server refused instead of throwing, so success is reported only on
+    // true, and a refusal shows the server's own reason.
+    const handleSaveAll = async () => {
+        setSaving(true);
+        let refusal = null;
+        const ok = await saveSettings(settings, { onError: (err) => { refusal = err; } });
+        setSaving(false);
+        if (ok) {
+            showToast(__('Settings saved.', 'forge12-security'));
+        } else {
+            showToast(refusal?.message || __('Save failed.', 'forge12-security'), 'error');
+        }
+    };
 
     // WHOIS modal
     const [whoisHash, setWhoisHash] = useState(null);
@@ -155,7 +176,7 @@ const Firewall = () => {
     // site collected two 404s in its console each time somebody opened the
     // firewall — the kind of noise that hides a real error.
     const loadIPRanges = useCallback(async () => {
-        if (!isLicensed) {
+        if (!proPresent) {
             return;
         }
 
@@ -168,7 +189,7 @@ const Firewall = () => {
     }, []);
 
     const loadGeoipConfig = useCallback(async () => {
-        if (!isLicensed) {
+        if (!proPresent) {
             return;
         }
 
@@ -529,6 +550,7 @@ const Firewall = () => {
         setLearningLoading(true);
         try {
             await post('/firewall/learning/start', { duration_days: learningDuration });
+            setLearningResult(null);
             showToast(__('Learning mode started.', 'forge12-security'));
             await loadLearningStatus();
         } catch (err) {
@@ -555,7 +577,8 @@ const Firewall = () => {
         setLearningLoading(true);
         try {
             const result = await post('/firewall/learning/generate', { min_seen: learningMinSeen });
-            showToast(result.message || __('Whitelist rules generated.', 'forge12-security'));
+            setLearningResult(result?.skipped > 0 ? result : null);
+            showToast(result.message || __('Whitelist rules generated.', 'forge12-security'), result?.created > 0 ? 'success' : 'info');
             await Promise.all([loadRules(), loadLearningStatus()]);
         } catch (err) {
             showToast(__('Failed to generate whitelist rules.', 'forge12-security'), 'error');
@@ -764,7 +787,7 @@ const Firewall = () => {
                             Pro. Rendered as working controls, they answered 404
                             in silence: the range list stayed empty and the
                             country settings would not save. */}
-                        {tab.pro && !isLicensed && <ProBadge style={{ marginLeft: 6 }} />}
+                        {tab.pro && !proPresent && <ProBadge style={{ marginLeft: 6 }} />}
                     </button>
                 ))}
             </div>
@@ -1021,7 +1044,12 @@ const Firewall = () => {
                 Lives here rather than on the AI crawler page: the settings it
                 drives are the firewall's own, and it checks Googlebot and
                 Bingbot exactly as it checks ClaudeBot. */}
-            {activeTab === 'bot-verification' && <BotVerification />}
+            {activeTab === 'bot-verification' && (
+                <>
+                    <BotVerification />
+                    <BotStatistics />
+                </>
+            )}
             {activeTab === 'challenge' && <ChallengeRequests />}
 
             {/* ===== Outgoing traffic and the shield =====
@@ -1032,7 +1060,7 @@ const Firewall = () => {
             {activeTab === 'outbound' && <Egress />}
             {activeTab === 'shield' && <Shield />}
 
-            {activeTab === 'ip-ranges' && !isLicensed && (
+            {activeTab === 'ip-ranges' && !proPresent && (
                 <Card title={__('CIDR / IP Range Blocking', 'forge12-security')}>
                     <ProUpsell>
                         {__('Blocking whole address ranges in CIDR notation — a hosting provider, a data centre, a botnet\'s home network — is part of Pro. Single addresses are blocked here in the free version, under IP Blocking.', 'forge12-security')}
@@ -1040,7 +1068,7 @@ const Firewall = () => {
                 </Card>
             )}
 
-            {activeTab === 'ip-ranges' && isLicensed && (
+            {activeTab === 'ip-ranges' && proPresent && (
             <Card
                 title={__('CIDR / IP Range Blocking', 'forge12-security')}
                 actions={
@@ -1247,6 +1275,12 @@ const Firewall = () => {
                                     </tbody>
                                 </table>
 
+                        <div aria-live="polite">
+                            {learningResult?.message && (
+                                <p className="f12-notice" style={{ marginTop: 12 }}>{learningResult.message}</p>
+                            )}
+                        </div>
+
                         <div className="f12-btn-group f12-learning-panel__actions">
                             {learningStatus?.enabled ? (
                                 <button className="f12-btn f12-btn--small f12-btn--danger" onClick={handleStopLearning} disabled={learningLoading}>
@@ -1296,7 +1330,7 @@ const Firewall = () => {
             {/* ===== Brute Force Protection ===== */}
             {activeTab === 'brute-force' && (
                 <Card title={__('Brute Force Protection', 'forge12-security')} actions={
-                    <button className="f12-btn f12-btn--primary" disabled={saving} onClick={async () => { setSaving(true); try { await saveSettings(settings); showToast(__('Settings saved.', 'forge12-security')); } catch { showToast(__('Save failed.', 'forge12-security'), 'error'); } finally { setSaving(false); } }}>
+                    <button className="f12-btn f12-btn--primary" disabled={saving} onClick={handleSaveAll}>
                         {saving && <span className="f12-spinner" />}{__('Save', 'forge12-security')}
                     </button>
                 }>
@@ -1347,14 +1381,25 @@ const Firewall = () => {
                     <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('IPs accessing these URLs will be immediately blocked. One URL per line, starting with /.', 'forge12-security')}</p>
                     <textarea rows={5} value={settings.firewall_honeypot_urls || ''} placeholder={'/wp-config.php.bak\n/wp-config.txt\n/.env\n/administrator/\n/phpmyadmin/'} onChange={(e) => saveSettings({ ...settings, firewall_honeypot_urls: e.target.value })} style={{ width: '100%', fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
 
-                    <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}>{__('Global IP Allowlist', 'forge12-security')}</h4>
-                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('These IPs bypass ALL firewall rules. One per line, CIDR supported (e.g. 192.168.1.0/24).', 'forge12-security')}</p>
-                    <textarea rows={4} value={settings.firewall_ip_allowlist || ''} onChange={(e) => saveSettings({ ...settings, firewall_ip_allowlist: e.target.value })} style={{ width: '100%', fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
+                    <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}><label htmlFor="f12-ip-allowlist">{__('Global IP Allowlist', 'forge12-security')}</label></h4>
+                    <p id="f12-ip-allowlist-help" className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('These IPs bypass ALL firewall rules. One per line, CIDR supported (e.g. 192.168.1.0/24).', 'forge12-security')}</p>
+                    <AddressListField
+                        id="f12-ip-allowlist"
+                        describedBy="f12-ip-allowlist-help"
+                        value={settings.firewall_ip_allowlist || ''}
+                        onSave={(text, options) => saveSettings({ firewall_ip_allowlist: text }, options)}
+                    />
 
-                    <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}>{__('Trusted Proxies', 'forge12-security')}</h4>
-                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Addresses allowed to say who a visitor is. A request that arrives from one of these is read from its forwarding header instead of from the connection — every other request is counted as the address it actually came from, whatever its headers claim.', 'forge12-security')}</p>
+                    <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}><label htmlFor="f12-trusted-proxies">{__('Trusted Proxies', 'forge12-security')}</label></h4>
+                    <p id="f12-trusted-proxies-help" className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Addresses allowed to say who a visitor is. A request that arrives from one of these is read from its forwarding header instead of from the connection — every other request is counted as the address it actually came from, whatever its headers claim.', 'forge12-security')}</p>
                     <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Cloudflare is included already. Add your own CDN or load balancer here if your site sits behind one, otherwise all of its visitors are counted as one address and the rate limit will treat them as a single client. One per line, CIDR supported.', 'forge12-security')}</p>
-                    <textarea rows={4} value={settings.firewall_trusted_proxies || ''} placeholder={'198.51.100.7\n203.0.113.0/24'} onChange={(e) => saveSettings({ ...settings, firewall_trusted_proxies: e.target.value })} style={{ width: '100%', fontFamily: "'JetBrains Mono', monospace", fontSize: 13 }} />
+                    <AddressListField
+                        id="f12-trusted-proxies"
+                        describedBy="f12-trusted-proxies-help"
+                        value={settings.firewall_trusted_proxies || ''}
+                        placeholder={'198.51.100.7\n203.0.113.0/24'}
+                        onSave={(text, options) => saveSettings({ firewall_trusted_proxies: text }, options)}
+                    />
 
                     {proxyStatus && (
                         <div style={{ marginTop: 12 }}>
@@ -1412,12 +1457,11 @@ const Firewall = () => {
                     )}
 
                     <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}>{__('Allowlisted Services', 'forge12-security')}</h4>
-                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('These services skip rate limiting and the WAF — recognised by the address ranges they publish themselves, not by what their requests claim to be.', 'forge12-security')}</p>
+                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('WordPress.com and UptimeRobot skip rate limiting and the WAF. Google and Bing skip rate limiting only — the WAF still checks every request from them. Each is recognised by the address ranges it publishes itself, not by what its requests claim to be.', 'forge12-security')}</p>
                     <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Only services that publish such a list can appear here. For anything else, put its address on the trusted list.', 'forge12-security')}</p>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                         {[
                             { key: 'wordpress_com', label: 'WordPress.com / Jetpack' },
-                            { key: 'cloudflare', label: 'Cloudflare' },
                             { key: 'uptime_robot', label: 'UptimeRobot' },
                             { key: 'google', label: 'Google' },
                             { key: 'bing', label: 'Bing' },
@@ -1437,7 +1481,7 @@ const Firewall = () => {
                     </div>
 
                     <h4 style={{ marginTop: 24, marginBottom: 12, color: 'var(--f12-fg)' }}>{__('Assistants and their crawlers', 'forge12-security')}</h4>
-                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Separate from the list above, because these are visitors rather than infrastructure the site depends on. Allowing one lifts rate limiting for it as well as the WAF — and a crawler is the visitor a rate limit is usually there for. Tick one when you want your own agent or assistant to reach the site, for example over the REST API.', 'forge12-security')}</p>
+                    <p className="f12-text-secondary" style={{ margin: '0 0 8px' }}>{__('Separate from the list above, because these are visitors rather than infrastructure the site depends on. Allowing one lifts rate limiting for it, nothing else: the WAF still checks every request. A crawler is the visitor a rate limit is usually there for. Tick one when you want your own agent or assistant to reach the site, for example over the REST API.', 'forge12-security')}</p>
                     <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
                         {[
                             { key: 'anthropic', label: 'Anthropic / Claude' },
@@ -1464,7 +1508,7 @@ const Firewall = () => {
             {/* ===== Rate Limiting ===== */}
             {activeTab === 'rate-limiting' && (
                 <Card title={__('Rate Limiting', 'forge12-security')} actions={
-                    <button className="f12-btn f12-btn--primary" disabled={saving} onClick={async () => { setSaving(true); try { await saveSettings(settings); showToast(__('Settings saved.', 'forge12-security')); } catch { showToast(__('Save failed.', 'forge12-security'), 'error'); } finally { setSaving(false); } }}>
+                    <button className="f12-btn f12-btn--primary" disabled={saving} onClick={handleSaveAll}>
                         {saving && <span className="f12-spinner" />}{__('Save', 'forge12-security')}
                     </button>
                 }>
@@ -1539,7 +1583,7 @@ const Firewall = () => {
                 </Card>
             )}
 
-            {activeTab === 'geoip' && !isLicensed && (
+            {activeTab === 'geoip' && !proPresent && (
                 <Card title={__('GeoIP Configuration', 'forge12-security')}>
                     <ProUpsell>
                         {__('Deciding by country — allow these, block those, with exceptions for the paths that must stay reachable — is part of Pro. It needs the MaxMind database and the lookup that goes with it.', 'forge12-security')}
@@ -1547,7 +1591,7 @@ const Firewall = () => {
                 </Card>
             )}
 
-            {activeTab === 'geoip' && isLicensed && (
+            {activeTab === 'geoip' && proPresent && (
             <Card title={__('GeoIP Configuration', 'forge12-security')}>
                         <div className="f12-form-grid" style={{ marginTop: 8 }}>
                             <div className="f12-form-group">

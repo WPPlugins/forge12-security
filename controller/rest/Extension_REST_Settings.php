@@ -43,9 +43,13 @@ class Extension_REST_Settings extends BaseControllerComponent
     public const SECRET_KEYS = [
         'hardening_silentshield_api_key',
         'hardening_silentshield_server_key',
-        'safe_browsing_api_key',
         'notification_telegram_bot_token',
         'notification_slack_webhook',
+
+        // Safe Browsing is gone and the update deletes its key, but a site
+        // that has not run the update yet (or an old export being imported)
+        // still carries one. Kept masked until then; entfernen frühestens 2027.
+        'safe_browsing_api_key',
     ];
 
     /**
@@ -56,7 +60,19 @@ class Extension_REST_Settings extends BaseControllerComponent
      *
      * @var string[]
      */
-    private const TEXTAREA_KEYS = ['scanner_exclude_paths', 'firewall_honeypot_urls', 'firewall_ip_allowlist', 'geoip_bypass_urls', 'hardening_csp_header', 'rate_limit_404_ignore_paths', 'hardening_rest_allow_routes'];
+    private const TEXTAREA_KEYS = ['scanner_exclude_paths', 'firewall_honeypot_urls', 'firewall_ip_allowlist', 'firewall_trusted_proxies', 'geoip_bypass_urls', 'hardening_csp_header', 'rate_limit_404_ignore_paths', 'hardening_rest_allow_routes'];
+
+    /**
+     * Lists of addresses and blocks, one per line.
+     *
+     * The request path skips a line that is neither, so storing one would
+     * leave an entry on the page that never takes effect. A save carrying such
+     * a line is refused as a whole and names the lines.
+     *
+     * @var string[]
+     * @since 3.11.5
+     */
+    private const ADDRESS_LIST_KEYS = ['firewall_ip_allowlist', 'firewall_trusted_proxies'];
 
     /**
      * Numeric settings that only make sense inside a range, as [min, max].
@@ -251,7 +267,62 @@ class Extension_REST_Settings extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
+        return self::can_manage_settings();
+    }
+
+    /**
+     * The one gate for every route that reads or changes how the site is protected.
+     *
+     * On a network the protection is shared by every site, so a site
+     * administrator holding manage_options is not enough: the routes that
+     * checked only that let a site administrator write through a side door
+     * what /settings refuses them, for instance take paths out of the scan.
+     *
+     * @return bool True for an administrator, on a network only for a network administrator.
+     * @since  3.11.5
+     */
+    public static function can_manage_settings(): bool
+    {
         return current_user_can('manage_options') && (!is_multisite() || is_super_admin());
+    }
+
+    /**
+     * Replace every stored credential by the mask, or by '' when none is set.
+     *
+     * Everything that hands settings to a browser goes through here: the
+     * answers of /settings, /settings/import and /onboarding/apply and the
+     * settings in the admin page. The field then says "set" without carrying
+     * the value into page sources, caches or screenshots.
+     *
+     * @param array $settings Settings as stored.
+     * @return array The same settings with each secret masked.
+     * @since  3.11.5
+     */
+    public static function mask_secrets(array $settings): array
+    {
+        foreach (self::SECRET_KEYS as $secret) {
+            if (array_key_exists($secret, $settings)) {
+                $settings[$secret] = !empty($settings[$secret]) ? self::SECRET_MASK : '';
+            }
+        }
+
+        return $settings;
+    }
+
+    /**
+     * Whether an incoming secret is the mask, or the mask with something typed beside it.
+     *
+     * A password field that shows the mask keeps it when somebody types into
+     * it without clearing it first. No real key, token or webhook contains the
+     * bullet, so such a value is dropped like the bare mask.
+     *
+     * @param mixed $value Incoming value.
+     * @return bool True if the value must not replace the stored secret.
+     * @since  3.11.5
+     */
+    public static function is_masked($value): bool
+    {
+        return is_string($value) && false !== strpos($value, "\u{2022}");
     }
 
     /**
@@ -267,8 +338,7 @@ class Extension_REST_Settings extends BaseControllerComponent
         $settings = $app->get_settings();
 
         // Mask secret keys — never expose them to the frontend
-        $settings['hardening_silentshield_api_key'] = !empty($settings['hardening_silentshield_api_key']) ? self::SECRET_MASK : '';
-        $settings['hardening_silentshield_server_key'] = !empty($settings['hardening_silentshield_server_key']) ? self::SECRET_MASK : '';
+        $settings = self::mask_secrets($settings);
         // Not a setting: what the service last said about the account, for a notice.
         $settings['hardening_silentshield_avv_required'] = SilentShield_Transport_Http::avv_required();
 
@@ -303,7 +373,7 @@ class Extension_REST_Settings extends BaseControllerComponent
                 continue;
             }
 
-            if (in_array($key, self::SECRET_KEYS, true) && self::SECRET_MASK === $value) {
+            if (in_array($key, self::SECRET_KEYS, true) && self::is_masked($value)) {
                 continue;
             }
 
@@ -337,6 +407,58 @@ class Extension_REST_Settings extends BaseControllerComponent
     }
 
     /**
+     * A 400 answer naming the invalid lines of the address lists, or null.
+     *
+     * A list that arrives exactly as it is stored is not checked: the page
+     * sends every setting with each save, and a line stored before this check
+     * existed would otherwise refuse every save on the page, whatever it was
+     * about.
+     *
+     * @param array $sanitized The values about to be written.
+     * @return \WP_REST_Response|null
+     * @since  3.11.5
+     */
+    private static function refuse_invalid_address_lists(array $sanitized): ?\WP_REST_Response
+    {
+        $invalid = [];
+        $stored  = Forge12_Security::getInstance()->get_settings();
+
+        foreach (self::ADDRESS_LIST_KEYS as $key) {
+            if (!isset($sanitized[$key]) || (string)$sanitized[$key] === (string)($stored[$key] ?? '')) {
+                continue;
+            }
+
+            $raw = (string)$sanitized[$key];
+
+            if ('firewall_trusted_proxies' === $key) {
+                // Read the way TrustedProxies reads it: a comment runs to the end
+                // of its line, and entries are separated by any whitespace or comma.
+                $raw = implode("\n", preg_split('/[\s,]+/', (string)preg_replace('/#[^\r\n]*/', '', $raw)) ?: []);
+            }
+
+            $lines = Extension_Firewall_IPBlock::invalid_list_entries($raw);
+
+            if (!empty($lines)) {
+                $invalid[$key] = $lines;
+            }
+        }
+
+        if (empty($invalid)) {
+            return null;
+        }
+
+        return new \WP_REST_Response([
+            'code'    => 'f12sec_invalid_address_list',
+            'message' => sprintf(
+                /* translators: %s: the rejected lines, separated by commas */
+                __('Not saved: these lines are neither an IP address nor a block in CIDR notation: %s', 'forge12-security'),
+                implode(', ', array_merge(...array_values($invalid)))
+            ),
+            'invalid' => $invalid,
+        ], 400);
+    }
+
+    /**
      * Update plugin settings with sanitized values.
      *
      * @param \WP_REST_Request $request The REST request containing settings key-value pairs.
@@ -353,6 +475,11 @@ class Extension_REST_Settings extends BaseControllerComponent
         }
 
         $sanitized = $this->sanitize_settings((array)$params);
+
+        $refused = self::refuse_invalid_address_lists($sanitized);
+        if (null !== $refused) {
+            return $refused;
+        }
 
         $before = $app->get_settings();
 
@@ -396,8 +523,7 @@ class Extension_REST_Settings extends BaseControllerComponent
         );
 
         $updated = $app->get_settings();
-        $updated['hardening_silentshield_api_key'] = !empty($updated['hardening_silentshield_api_key']) ? self::SECRET_MASK : '';
-        $updated['hardening_silentshield_server_key'] = !empty($updated['hardening_silentshield_server_key']) ? self::SECRET_MASK : '';
+        $updated = self::mask_secrets($updated);
         $updated['hardening_silentshield_avv_required'] = SilentShield_Transport_Http::avv_required();
 
         return new \WP_REST_Response([
@@ -481,8 +607,16 @@ class Extension_REST_Settings extends BaseControllerComponent
     public function export_settings(\WP_REST_Request $request): \WP_REST_Response
     {
         $app = Forge12_Security::getInstance();
+
+        // An export goes to support, to a colleague, into a ticket. Credentials
+        // stay on the site; an import leaves the ones already there alone.
+        $settings = $app->get_settings();
+        foreach (self::SECRET_KEYS as $secret) {
+            unset($settings[$secret]);
+        }
+
         return new \WP_REST_Response([
-            'settings' => $app->get_settings(),
+            'settings' => $settings,
             'version'  => F12_SECURITY_VERSION,
         ], 200);
     }
@@ -506,16 +640,30 @@ class Extension_REST_Settings extends BaseControllerComponent
 
         $sanitized = $this->sanitize_settings((array)$imported);
 
+        // A file without a credential does not mean "remove it": exports carry
+        // none, and an empty field in an older file would otherwise wipe the
+        // key the site uses.
+        foreach (self::SECRET_KEYS as $secret) {
+            if (array_key_exists($secret, $sanitized) && '' === $sanitized[$secret]) {
+                unset($sanitized[$secret]);
+            }
+        }
+
         if (empty($sanitized)) {
             return new \WP_REST_Response(['message' => __('No valid settings found in import data.', 'forge12-security')], 400);
+        }
+
+        $refused = self::refuse_invalid_address_lists($sanitized);
+        if (null !== $refused) {
+            return $refused;
         }
 
         $app->update_settings($sanitized);
 
         return new \WP_REST_Response([
             /* translators: %d: number of imported settings */
-            'message'  => sprintf(__('%d settings imported successfully.', 'forge12-security'), count($sanitized)),
-            'settings' => $app->get_settings(),
+            'message'  => sprintf(_n('%d setting imported successfully.', '%d settings imported successfully.', count($sanitized), 'forge12-security'), count($sanitized)),
+            'settings' => self::mask_secrets($app->get_settings()),
         ], 200);
     }
 

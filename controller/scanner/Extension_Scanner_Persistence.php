@@ -130,7 +130,7 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
                 'type'     => 'cron_context',
                 'message'  => sprintf(
                     /* translators: %d: number of scheduled events */
-                    __('A removed file returned, so here is what is scheduled to run: %d event(s). Look for one whose callback is missing or whose name means nothing to you.', 'forge12-security'),
+                    _n('A removed file returned, so here is what is scheduled to run: %d event. Check whether its callback is missing or its name means nothing to you.', 'A removed file returned, so here is what is scheduled to run: %d events. Look for one whose callback is missing or whose name means nothing to you.', (int) $cron['events'], 'forge12-security'),
                     (int) $cron['events']
                 ),
                 'context'  => $cron['suspects'],
@@ -540,7 +540,7 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
                     if ($interval > 0 && $interval < MINUTE_IN_SECONDS) {
                         $reasons[] = sprintf(
                             /* translators: %d: interval in seconds */
-                            __('it repeats every %d seconds', 'forge12-security'),
+                            _n('it repeats every %d second', 'it repeats every %d seconds', (int) $interval, 'forge12-security'),
                             $interval
                         );
                     }
@@ -674,10 +674,12 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
      * "nothing found" when it did not look is worse than one that does not
      * look at all, because it is believed.
      *
+     * @param string|null $disabled_functions The disable_functions list to
+     *                                        judge by; null reads the ini.
      * @return array{status: string, reason: string, sources: array, lines: int, checks: int, findings: array}
      * @since  3.3.3
      */
-    private function audit_system_cron(): array
+    private function audit_system_cron(?string $disabled_functions = null): array
     {
         $result = [
             'status'   => 'unavailable',
@@ -713,9 +715,14 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
 
         // Then the current user's own crontab, which lives nowhere readable.
         // A fixed command with no interpolation; nothing here comes from a
-        // request.
-        if (self::command_available('shell_exec')) {
-            $output = @shell_exec('crontab -l 2>/dev/null');
+        // request. Only called when the host allows it; an error, null or an
+        // empty answer is simply "nothing read from here".
+        if (self::command_available('shell_exec', $disabled_functions)) {
+            try {
+                $output = @shell_exec('crontab -l 2>/dev/null'); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.system_calls_shell_exec -- fixed command without input; reads the site user's own crontab for persistence entries, only when shell_exec is not disabled.
+            } catch (\Throwable $e) {
+                $output = null;
+            }
 
             if (is_string($output) && '' !== trim($output)) {
                 $result['sources'][] = 'crontab -l';
@@ -886,19 +893,24 @@ class Extension_Scanner_Persistence extends BaseControllerComponent
      * disable_functions leaves the function defined on some builds, so
      * function_exists() alone is not an answer.
      *
-     * @param string $name The function name.
+     * @param string      $name               The function name.
+     * @param string|null $disabled_functions The disable_functions list to
+     *                                        judge by; null reads the ini.
      * @return bool True when it can be called.
      * @since  3.3.3
      */
-    private static function command_available(string $name): bool
+    private static function command_available(string $name, ?string $disabled_functions = null): bool
     {
         if (!function_exists($name)) {
             return false;
         }
 
-        $disabled = array_map('trim', explode(',', (string) ini_get('disable_functions')));
+        // Function names are case-insensitive in PHP, and hosts write the list
+        // either way.
+        $list = $disabled_functions ?? (string) ini_get('disable_functions');
+        $disabled = array_map('strtolower', array_map('trim', explode(',', $list)));
 
-        return !in_array($name, $disabled, true);
+        return !in_array(strtolower($name), $disabled, true);
     }
 
     // -------------------------------------------------------------------------

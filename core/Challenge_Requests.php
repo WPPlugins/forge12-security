@@ -53,12 +53,18 @@ final class Challenge_Requests
     /**
      * Store a request. A visitor has one open request; a second one replaces the first.
      *
+     * So does a network: a request from the same /24 (or /48) replaces the open
+     * one from there, whatever User-Agent each was sent with. Otherwise one
+     * address could fill the list by changing its User-Agent, and the people the
+     * list is for would be told it is full.
+     *
      * @param string $key     Key of the visitor.
      * @param string $email   Optional e-mail address, '' for none.
      * @param string $message Optional message, '' for none.
+     * @param string $network Challenge_Identity::network_key() of the visitor, '' when unknown.
      * @return array|\WP_Error The stored request, or why it was refused.
      */
-    public static function add(string $key, string $email, string $message)
+    public static function add(string $key, string $email, string $message, string $network = '')
     {
         $reference = self::reference($key);
 
@@ -85,7 +91,9 @@ final class Challenge_Requests
                 continue;
             }
 
-            if (hash_equals($row['key'], $key)) {
+            $same_network = '' !== $network && isset($row['net']) && is_string($row['net']) && hash_equals($row['net'], $network);
+
+            if (hash_equals($row['key'], $key) || $same_network) {
                 unset($all[$i]);
                 continue;
             }
@@ -101,6 +109,7 @@ final class Challenge_Requests
             'id'        => substr(hash('sha256', $key . '|' . self::clock() . '|' . wp_rand()), 0, 16),
             'ref'       => $reference,
             'key'       => $key,
+            'net'       => 1 === preg_match('/^[a-f0-9]{64}$/D', $network) ? $network : '',
             'email'     => $email,
             'message'   => $message,
             'created'   => self::clock(),

@@ -101,21 +101,4 @@ abstract class BaseObject
             'response'    => $additional_parameters,
         ]);
     }
-
-    /**
-     * Output a JSON response and terminate execution.
-     *
-     * @param string $status            The status label.
-     * @param int    $status_code       The numeric status code.
-     * @param string $message           The human-readable message.
-     * @param array  $additional_parameters Optional extra key-value pairs to include in the response.
-     * @return void
-     * @since 1.0.0
-     */
-    protected function die_json(string $status, int $status_code, string $message, array $additional_parameters = []): void
-    {
-        // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Output is JSON-encoded and escaped via getJsonEncodedErrorMessage.
-        echo $this->getJsonEncodedErrorMessage($status, $status_code, $message, $additional_parameters);
-        exit;
-    }
 }

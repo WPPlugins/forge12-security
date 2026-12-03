@@ -52,10 +52,12 @@ class Extension_UI_Onboarding extends BaseControllerComponent
             return false;
         }
 
-        // Don't show on our own page
-        $screen = get_current_screen();
+        // Dashboard and plugin list only, like the alert prompt: guideline 11
+        // asks notices not to follow the administrator through every screen.
+        // The plugin's own pages have the settings in front of them already.
+        $screen = function_exists('get_current_screen') ? get_current_screen() : null;
 
-        return !($screen && strpos($screen->id, 'f12-security') !== false);
+        return $screen && in_array($screen->id, ['dashboard', 'plugins'], true);
     }
 
     /**
@@ -105,8 +107,8 @@ class Extension_UI_Onboarding extends BaseControllerComponent
     /**
      * Display the onboarding admin notice.
      *
-     * Only shown to users with manage_options capability and not on the
-     * plugin's own settings page.
+     * Only shown to users with manage_options capability, on the dashboard
+     * and the plugin list.
      *
      * @return void
      * @since 3.0.0

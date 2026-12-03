@@ -14,6 +14,7 @@ use Forge12\Security\Core\BaseControllerComponent;
 use Forge12\Security\Core\BlockPage;
 use Forge12\Security\Core\BotVerification;
 use Forge12\Security\Core\Challenge_Flow;
+use Forge12\Security\Core\Challenge_Gate;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Core\ServiceAllowlist;
 use Forge12\Security\Core\TrustedIPs;
@@ -31,6 +32,20 @@ use Forge12\Security\Core\RequestInput;
  */
 class Extension_Firewall_RateLimit extends BaseControllerComponent
 {
+    /**
+     * One counted request in this many also sweeps expired buckets.
+     *
+     * @since 3.11.5
+     */
+    public const SWEEP_CHANCE = 500;
+
+    /**
+     * Most expired buckets one sweep deletes.
+     *
+     * @since 3.11.5
+     */
+    public const SWEEP_LIMIT = 1000;
+
     /**
      * File extensions that mark a request as an asset rather than a page.
      *
@@ -109,7 +124,9 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         }
 
         $client_ip = $anonymizer->get_client_ip();
-        $ip_hash = $anonymizer->hash_ip($client_ip);
+        // Counted per /64 for IPv6, since 3.11.5: every VPS has one, and a
+        // count per full address was beaten by taking a fresh one per request.
+        $ip_hash = $anonymizer->hash_ip(Extension_GDPR_IPAnonymizer::network_key($client_ip));
 
         // Check the trusted list
         if (TrustedIPs::is_current_request_trusted()) {
@@ -119,7 +136,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         // Monitoring and platform services the operator allowed. UptimeRobot
         // checking every minute is exactly the traffic shape a rate limiter
         // is built to stop.
-        if (ServiceAllowlist::is_current_request_allowed()) {
+        if (ServiceAllowlist::is_current_request_rate_limit_exempt()) {
             return;
         }
 
@@ -138,10 +155,10 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             return;
         }
 
-        // Calculate window start. max(1, …) is not cosmetic: the bucket below
-        // divides by this value, and a zero would end every request of the
-        // site with a DivisionByZeroError — from a number field that had no
-        // range check behind it.
+        // Calculate window start. max(1, …) is not cosmetic: a zero window
+        // would count nothing and refuse nothing, and before 3.11.5 the bucket
+        // divided by it and ended every request with a DivisionByZeroError —
+        // from a number field that had no range check behind it.
         //
         // The REST window has had a setting and a default since 3.3, and
         // nothing ever read it; the API limit ran on the general window while
@@ -151,16 +168,23 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             : ($settings['rate_limit_window'] ?? 60);
 
         $window = max(1, (int)$window_setting);
-        $window_start = gmdate('Y-m-d H:i:s', time() - $window);
+        $retry_after = $this->retry_after($window);
 
-        $model = new Model_RateLimit($app);
+        $count = $this->count_request(new Model_RateLimit($app), $ip_hash, $endpoint_type, $window);
 
-        // Increment the request counter
-        $current_window = gmdate('Y-m-d H:i:s', (int)(time() / $window) * $window);
-        $model->increment($ip_hash, $endpoint_type, $current_window);
+        // The classification above asks no DNS. A crawler that only reverse
+        // DNS can prove is therefore checked here, once it is over the limit,
+        // and within the site-wide lookup budget (since 3.11.5). Before, every
+        // request asked, and a sender with a new address per request held a
+        // PHP worker per request while a slow resolver thought about it.
+        if ($count > $threshold && 'human' === $visitor_type && $this->is_verified_crawler($client_ip, true)) {
+            $visitor_type = 'crawler';
+            $threshold    = (int)($settings['rate_limit_crawler_requests'] ?? 120);
 
-        // Check if threshold is exceeded
-        $count = $model->get_count_in_window($ip_hash, $endpoint_type, $window_start);
+            if ($threshold <= 0 || $count <= $threshold) {
+                return;
+            }
+        }
 
         if ($count > $threshold) {
             // A crawler that has proved who it is never goes on the block
@@ -181,12 +205,12 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             if ('crawler' === $visitor_type) {
                 do_action('forge12_security/log', 'rate_limited_crawler', sprintf(
                     /* translators: 1: crawler name, 2: request count, 3: threshold */
-                    __('Verified crawler over the limit, not blocked: %1$s (%2$d/%3$d requests)', 'forge12-security'),
+                    _n('Verified crawler over the limit, not blocked: %1$s (%2$d request, limit %3$d)', 'Verified crawler over the limit, not blocked: %1$s (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
                     (string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'),
                     $count,
                     $threshold
                 ), 'info', [
-                    LogText::KEY      => LogText::of('Verified crawler over the limit, not blocked: %1$s (%2$d/%3$d requests)', [(string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'), $count, $threshold]),
+                    LogText::KEY      => LogText::plural('Verified crawler over the limit, not blocked: %1$s (%2$d request, limit %3$d)', 'Verified crawler over the limit, not blocked: %1$s (%2$d requests, limit %3$d)', (int) $count, [(string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'), $count, $threshold]),
                     'endpoint_type'   => $endpoint_type,
                     'visitor_type'    => $visitor_type,
                     'count'           => $count,
@@ -217,12 +241,12 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             if ($throttle_enabled && $count <= $throttle_ceiling) {
                 do_action('forge12_security/log', 'rate_throttled', sprintf(
                     /* translators: 1: endpoint type, 2: request count, 3: threshold */
-                    __('Rate throttled: %1$s endpoint (%2$d/%3$d requests)', 'forge12-security'),
+                    _n('Rate throttled: %1$s endpoint (%2$d request, limit %3$d)', 'Rate throttled: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
                     $endpoint_type,
                     $count,
                     $threshold
                 ), 'info', [
-                    LogText::KEY    => LogText::of('Rate throttled: %1$s endpoint (%2$d/%3$d requests)', [$endpoint_type, $count, $threshold]),
+                    LogText::KEY    => LogText::plural('Rate throttled: %1$s endpoint (%2$d request, limit %3$d)', 'Rate throttled: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [$endpoint_type, $count, $threshold]),
                     'endpoint_type' => $endpoint_type,
                     'visitor_type'  => $visitor_type,
                     'count'         => $count,
@@ -233,13 +257,14 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
 
                 if (!headers_sent()) {
                     // The counter is a sliding window, so the budget is back at
-                    // the latest one window from now. That is a number the
-                    // client can act on, unlike the flat 2 it used to send.
-                    header('Retry-After: ' . $window);
+                    // the latest one window from now (see retry_after()). That
+                    // is a number the client can act on, unlike the flat 2 it
+                    // used to send.
+                    header('Retry-After: ' . $retry_after);
                 }
 
                 /* translators: 1: endpoint type, 2: request count, 3: threshold */
-                $throttle_reason = sprintf(__('Too many requests on the %1$s endpoint (%2$d of %3$d allowed)', 'forge12-security'), $endpoint_type, $count, $threshold);
+                $throttle_reason = sprintf(_n('Too many requests on the %1$s endpoint (%2$d request, limit %3$d)', 'Too many requests on the %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'), $endpoint_type, $count, $threshold);
 
                 BlockPage::render(
                     429,
@@ -253,16 +278,16 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             // is not put on the block list. A visitor looking at a page is asked
             // to prove the check, anybody else gets a refusal of this one request.
             /* translators: 1: endpoint type, 2: request count, 3: time window in seconds */
-            $reason = sprintf(__('Rate limit exceeded on %1$s endpoint (%2$d requests in %3$ds)', 'forge12-security'), $endpoint_type, $count, $window);
+            $reason = sprintf(_n('Rate limit exceeded on %1$s endpoint (%2$d request in %3$ds)', 'Rate limit exceeded on %1$s endpoint (%2$d requests in %3$ds)', (int) $count, 'forge12-security'), $endpoint_type, $count, $window);
 
             do_action('forge12_security/log', 'rate_limited', sprintf(
                 /* translators: 1: endpoint type, 2: request count, 3: threshold */
-                __('Rate limit exceeded: %1$s endpoint (%2$d/%3$d requests)', 'forge12-security'),
+                _n('Rate limit exceeded: %1$s endpoint (%2$d request, limit %3$d)', 'Rate limit exceeded: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
                 $endpoint_type,
                 $count,
                 $threshold
             ), 'warning', [
-                LogText::KEY    => LogText::of('Rate limit exceeded: %1$s endpoint (%2$d/%3$d requests)', [$endpoint_type, $count, $threshold]),
+                LogText::KEY    => LogText::plural('Rate limit exceeded: %1$s endpoint (%2$d request, limit %3$d)', 'Rate limit exceeded: %1$s endpoint (%2$d requests, limit %3$d)', (int) $count, [$endpoint_type, $count, $threshold]),
                 'endpoint_type' => $endpoint_type,
                 'visitor_type'  => $visitor_type,
                 'count'         => $count,
@@ -273,7 +298,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited'),
             ]);
 
-            $this->answer_over_limit($client_ip, $count, $threshold, $window, $reason, 'login' === $endpoint_type);
+            $this->answer_over_limit($client_ip, $count, $threshold, $retry_after, $reason, 'login' === $endpoint_type);
         }
     }
     /**
@@ -332,7 +357,8 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         }
 
         $client_ip = $anonymizer->get_client_ip();
-        $ip_hash = $anonymizer->hash_ip($client_ip);
+        // Per /64 for IPv6, for the same reason as the request limit above.
+        $ip_hash = $anonymizer->hash_ip(Extension_GDPR_IPAnonymizer::network_key($client_ip));
 
         // Check the trusted list
         if (TrustedIPs::is_current_request_trusted()) {
@@ -342,7 +368,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         // Monitoring and platform services the operator allowed. UptimeRobot
         // checking every minute is exactly the traffic shape a rate limiter
         // is built to stop.
-        if (ServiceAllowlist::is_current_request_allowed()) {
+        if (ServiceAllowlist::is_current_request_rate_limit_exempt()) {
             return;
         }
 
@@ -368,14 +394,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         }
 
         $window = max(1, (int)($settings['rate_limit_404_window'] ?? 60));
-        $window_start = gmdate('Y-m-d H:i:s', time() - $window);
-
-        $model = new Model_RateLimit($app);
-
-        $current_window = gmdate('Y-m-d H:i:s', (int)(time() / $window) * $window);
-        $model->increment($ip_hash, $bucket, $current_window);
-
-        $count = $model->get_count_in_window($ip_hash, $bucket, $window_start);
+        $count = $this->count_request(new Model_RateLimit($app), $ip_hash, $bucket, $window);
 
         if ($count > $threshold) {
             // The path that made this whole subject urgent. One broken image
@@ -386,16 +405,17 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             // status code Google removes pages from the index for.
             //
             // A crawler that has proved who it is is therefore never blocked
-            // here. It is still counted, and the operator is told.
-            if ($this->is_verified_crawler($client_ip)) {
+            // here. It is still counted, and the operator is told. Reverse DNS
+            // may be asked, within the budget: the request is already over.
+            if ($this->is_verified_crawler($client_ip, true)) {
                 do_action('forge12_security/log', 'rate_limited_404', sprintf(
                     /* translators: 1: crawler name, 2: request count, 3: threshold */
-                    __('Verified crawler over the 404 limit, not blocked: %1$s (%2$d/%3$d requests)', 'forge12-security'),
+                    _n('Verified crawler over the 404 limit, not blocked: %1$s (%2$d request, limit %3$d)', 'Verified crawler over the 404 limit, not blocked: %1$s (%2$d requests, limit %3$d)', (int) $count, 'forge12-security'),
                     (string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'),
                     $count,
                     $threshold
                 ), 'info', [
-                    LogText::KEY      => LogText::of('Verified crawler over the 404 limit, not blocked: %1$s (%2$d/%3$d requests)', [(string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'), $count, $threshold]),
+                    LogText::KEY      => LogText::plural('Verified crawler over the 404 limit, not blocked: %1$s (%2$d request, limit %3$d)', 'Verified crawler over the 404 limit, not blocked: %1$s (%2$d requests, limit %3$d)', (int) $count, [(string) ($this->verdict_for($client_ip)['claimed'] ?? 'crawler'), $count, $threshold]),
                     'bucket'          => $bucket,
                     'count'           => $count,
                     'threshold'       => $threshold,
@@ -408,17 +428,17 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
 
             $reason = $is_asset
                 /* translators: 1: request count, 2: time window in seconds */
-                ? sprintf(__('Excessive requests for missing files (%1$d in %2$ds)', 'forge12-security'), $count, $window)
+                ? sprintf(_n('Excessive requests for missing files (%1$d request in %2$ds)', 'Excessive requests for missing files (%1$d requests in %2$ds)', (int) $count, 'forge12-security'), $count, $window)
                 /* translators: 1: request count, 2: time window in seconds */
-                : sprintf(__('Excessive 404 requests (%1$d in %2$ds)', 'forge12-security'), $count, $window);
+                : sprintf(_n('Excessive 404 requests (%1$d request in %2$ds)', 'Excessive 404 requests (%1$d requests in %2$ds)', (int) $count, 'forge12-security'), $count, $window);
 
             do_action('forge12_security/log', 'rate_limited_404', sprintf(
                 /* translators: 1: request count, 2: threshold */
-                __('404 rate limit exceeded (%1$d/%2$d requests)', 'forge12-security'),
+                _n('404 rate limit exceeded (%1$d request, limit %2$d)', '404 rate limit exceeded (%1$d requests, limit %2$d)', (int) $count, 'forge12-security'),
                 $count,
                 $threshold
             ), 'warning', [
-                LogText::KEY    => LogText::of('404 rate limit exceeded (%1$d/%2$d requests)', [$count, $threshold]),
+                LogText::KEY    => LogText::plural('404 rate limit exceeded (%1$d request, limit %2$d)', '404 rate limit exceeded (%1$d requests, limit %2$d)', (int) $count, [$count, $threshold]),
                 'endpoint_type' => $bucket,
                 'count'         => $count,
                 'threshold'     => $threshold,
@@ -428,8 +448,125 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
                 'coalesce_window' => (int) apply_filters('forge12_security/log/coalesce_window', 300, 'rate_limited'),
             ]);
 
-            $this->answer_over_limit($client_ip, $count, $threshold, $window, $reason);
+            $this->answer_over_limit($client_ip, $count, $threshold, $this->retry_after($window), $reason);
         }
+    }
+
+    /**
+     * Width of one counter bucket for a window, in seconds.
+     *
+     * Until 3.11.5 a bucket was as wide as the window itself and only the
+     * current one was summed, so the "sliding window" was a fixed clock
+     * window: a burst across a full minute started again from one and an
+     * address could send twice the limit within two seconds. Sixty buckets
+     * per window keep the count close to the real last N seconds while the
+     * table holds at most about sixty rows per address and counter.
+     *
+     * @param int $window Window in seconds, at least 1.
+     * @return int Bucket width in seconds, at least 1.
+     * @since  3.11.5
+     */
+    public static function bucket_size(int $window): int
+    {
+        return max(1, intdiv($window + 59, 60));
+    }
+
+    /**
+     * Count this request and return how many fell into the last $window seconds.
+     *
+     * The oldest bucket summed is the one holding the first second of the
+     * window. When a bucket is wider than one second it may carry a few
+     * seconds from before the window too: the limit can then act slightly
+     * early, never late.
+     *
+     * @param Model_RateLimit $model   Counter storage.
+     * @param string          $ip_hash Hashed client address.
+     * @param string          $type    Counter name (endpoint type or 404 bucket).
+     * @param int             $window  Window in seconds, at least 1.
+     * @return int Requests in the window, this one included.
+     * @since  3.11.5
+     */
+    private function count_request(Model_RateLimit $model, string $ip_hash, string $type, int $window): int
+    {
+        $now  = $this->current_unix_time();
+        $size = self::bucket_size($window);
+
+        $model->increment($ip_hash, $type, gmdate('Y-m-d H:i:s', intdiv($now, $size) * $size));
+
+        $oldest = intdiv($now - $window + 1, $size) * $size;
+
+        $count = $model->get_count_in_window($ip_hash, $type, gmdate('Y-m-d H:i:s', $oldest));
+
+        if ($this->sweep_due()) {
+            $settings = Forge12_Security::getInstance()->get_settings();
+            $model->sweep_expired(
+                gmdate('Y-m-d H:i:s', $now - self::retention_seconds($settings)),
+                self::SWEEP_LIMIT
+            );
+        }
+
+        return $count;
+    }
+
+    /**
+     * How long a bucket has to be kept: the longest configured window plus
+     * one bucket, because the oldest bucket summed may start up to one bucket
+     * width before the window does. Shared by the hourly cron and the sweep in
+     * the request path, so neither deletes what the other still counts.
+     *
+     * @param array<string,mixed> $settings Plugin settings.
+     * @return int Seconds.
+     * @since  3.11.5
+     */
+    public static function retention_seconds(array $settings): int
+    {
+        $window = max(
+            1,
+            (int)($settings['rate_limit_window'] ?? 60),
+            (int)($settings['rate_limit_rest_window'] ?? 60),
+            (int)($settings['rate_limit_404_window'] ?? 60)
+        );
+
+        return $window + self::bucket_size($window);
+    }
+
+    /**
+     * Whether this request also sweeps expired buckets. Replaced in tests.
+     *
+     * With windows up to a minute the buckets are one second wide, so between
+     * two runs of the hourly cron an address leaves up to 3600 rows per
+     * counter, and on a site where WP-Cron rarely runs far more. Moving the
+     * cron to a five-minute schedule was the other option and was not taken:
+     * there is no such schedule registered, it would have to be added and the
+     * existing event rescheduled on every installation, and it still depends
+     * on WP-Cron running — exactly what fails on the sites where the table
+     * grows. Here the cost is one random number per counted request, and on
+     * one request in SWEEP_CHANCE an indexed DELETE capped at SWEEP_LIMIT
+     * rows. That removes up to two rows per counted request on average, more
+     * than the at most one row per counter a request can add.
+     *
+     * @return bool
+     * @since  3.11.5
+     */
+    protected function sweep_due(): bool
+    {
+        return 1 === mt_rand(1, self::SWEEP_CHANCE);
+    }
+
+    /**
+     * Seconds after which every request counted now has left the window.
+     *
+     * The window itself, plus the part of a bucket that may still be summed
+     * after it (see count_request()). With windows up to a minute the buckets
+     * are one second wide and this is exactly the window.
+     *
+     * @param int $window Window in seconds, at least 1.
+     * @return int Value for the Retry-After header.
+     * @since  3.11.5
+     */
+    private function retry_after(int $window): int
+    {
+        return $window + self::bucket_size($window) - 1;
     }
 
     /**
@@ -442,18 +579,31 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
      * WP-CLI, a cron worker, a test run. A verdict that survives the request
      * it was made for is a stale answer waiting for the wrong moment.
      *
+     * Without DNS by default: this runs on every request while the limit is
+     * on. With `$with_dns` reverse DNS may be asked, within the site-wide
+     * budget of BotVerification::verify_claim_bounded().
+     *
      * @param string $client_ip The resolved client address.
+     * @param bool   $with_dns  Whether reverse DNS may be asked.
      * @return array The BotVerification result: claimed, vendor, verdict, method, reason.
      * @since  3.4.10
      */
-    private function verdict_for(string $client_ip): array
+    private function verdict_for(string $client_ip, bool $with_dns = false): array
     {
         // Not sanitize_text_field(): the verifier matches the string against
         // the tokens crawler operators publish, and those contain characters
         // that function removes.
         $user_agent = RequestInput::user_agent();
 
-        return BotVerification::verify($user_agent, $client_ip);
+        if (!$with_dns) {
+            return BotVerification::verify($user_agent, $client_ip, false);
+        }
+
+        $bot = BotVerification::identify($user_agent);
+
+        return null === $bot
+            ? BotVerification::verify($user_agent, $client_ip, false)
+            : BotVerification::verify_claim_bounded($bot, $client_ip);
     }
 
     /**
@@ -465,12 +615,13 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
      * "we could not check" is not a reason to hand anyone a larger budget.
      *
      * @param string $client_ip The resolved client address.
+     * @param bool   $with_dns  Whether reverse DNS may be asked. See verdict_for().
      * @return bool True only for a proved crawler.
      * @since  3.4.10
      */
-    private function is_verified_crawler(string $client_ip): bool
+    private function is_verified_crawler(string $client_ip, bool $with_dns = false): bool
     {
-        return BotVerification::VERIFIED === ($this->verdict_for($client_ip)['verdict'] ?? '');
+        return BotVerification::VERIFIED === ($this->verdict_for($client_ip, $with_dns)['verdict'] ?? '');
     }
 
     /**
@@ -719,19 +870,20 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
      * @param string $client_ip The client address.
      * @param int    $count     Requests in the window.
      * @param int    $threshold The limit.
-     * @param int    $window    Window in seconds.
+     * @param int    $retry_after Seconds until the budget is back, for Retry-After.
      * @param string $reason    What is shown on the refusal page.
      * @param bool   $login     Whether the limit is the one for the sign-in page.
      * @return void
      * @since  3.10.0
      */
-    private function answer_over_limit(string $client_ip, int $count, int $threshold, int $window, string $reason, bool $login = false): void
+    private function answer_over_limit(string $client_ip, int $count, int $threshold, int $retry_after, string $reason, bool $login = false): void
     {
         $ceiling = (int) ($threshold * 1.5);
 
         $flow = Challenge_Flow::run($client_ip, RequestInput::user_agent(), [
             // The sign-in page is where the login limit counts, so it is where the check may be asked.
             'login'     => $login,
+            'trigger'   => $login ? Challenge_Gate::TRIGGER_LOGIN : Challenge_Gate::TRIGGER_RATE_LIMIT,
             'terminate' => function (): void {
                 $this->terminate();
             },
@@ -755,7 +907,7 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
         }
 
         if (!headers_sent()) {
-            header('Retry-After: ' . $window);
+            header('Retry-After: ' . $retry_after);
         }
 
         BlockPage::render(
@@ -764,6 +916,18 @@ class Extension_Firewall_RateLimit extends BaseControllerComponent
             __('Requests are arriving from your address faster than this site accepts them. Please wait a moment and try again — your access has not been blocked.', 'forge12-security'),
             $reason
         );
+    }
+
+    /**
+     * The current Unix time. Replaced in tests, so a burst can be placed on a
+     * minute boundary on purpose instead of by luck.
+     *
+     * @return int Seconds since the epoch.
+     * @since  3.11.5
+     */
+    protected function current_unix_time(): int
+    {
+        return time();
     }
 
     /**

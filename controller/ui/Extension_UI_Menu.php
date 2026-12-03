@@ -75,7 +75,7 @@ class Extension_UI_Menu extends BaseControllerComponent
         // Top-level menu
         add_menu_page(
             __('Forge12 Security', 'forge12-security'),
-            __('Security', 'forge12-security'),
+            __('Forge12 Security', 'forge12-security'),
             'manage_options',
             'f12-security',
             [$controller, 'render_app'],
@@ -100,13 +100,11 @@ class Extension_UI_Menu extends BaseControllerComponent
             'f12-security#/settings'  => __('Settings', 'forge12-security'),
         ];
 
-        $first = true;
+        // The first entry carries the top-level slug, which is WordPress's way
+        // of naming the submenu item that opens the parent page itself. It used
+        // to be skipped, and WordPress then filled the slot with a copy of the
+        // menu title, so the menu read "Forge12 Security" twice.
         foreach ($submenus as $slug => $title) {
-            if ($first) {
-                $first = false;
-                continue; // Skip first - already registered as top-level
-            }
-
             add_submenu_page(
                 'f12-security',
                 $title . ' - ' . __('Forge12 Security', 'forge12-security'),

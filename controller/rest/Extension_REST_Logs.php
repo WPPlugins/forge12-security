@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 }
 
 use Forge12\Security\Core\BaseControllerComponent;
+use Forge12\Security\Core\CsvCell;
 use Forge12\Security\Core\LogText;
 use Forge12\Security\Forge12_Security;
 use Forge12\Security\Model\Model_SecurityLog;
@@ -105,7 +106,7 @@ class Extension_REST_Logs extends BaseControllerComponent
      */
     public function check_permission(): bool
     {
-        return current_user_can('manage_options');
+        return Extension_REST_Settings::can_manage_settings();
     }
 
     /**
@@ -228,14 +229,16 @@ class Extension_REST_Logs extends BaseControllerComponent
         $csv_lines = [];
         $csv_lines[] = 'ID,Event Type,Severity,IP Hash,User ID,Description,Created At';
 
+        // Every cell through CsvCell: a description starting with = or @ would
+        // otherwise run as a formula when the file is opened in a spreadsheet.
         foreach ($items as $item) {
-            $csv_lines[] = implode(',', [
+            $csv_lines[] = CsvCell::line([
                 $item->get_id(),
-                '"' . str_replace('"', '""', $item->get_property_value('event_type')) . '"',
+                $item->get_property_value('event_type'),
                 $item->get_property_value('severity'),
                 $item->get_property_value('ip_hash'),
                 $item->get_property_value('user_id'),
-                '"' . str_replace('"', '""', $item->get_property_value('description')) . '"',
+                $item->get_property_value('description'),
                 $item->get_property_value('created_at'),
             ]);
         }
@@ -265,6 +268,15 @@ class Extension_REST_Logs extends BaseControllerComponent
             return new \WP_REST_Response(['message' => __('IP hash required.', 'forge12-security')], 400);
         }
 
+        // The same guard as the block list page: an administrator must not be
+        // able to lock himself out with a click on his own log line.
+        if (Extension_Firewall_IPBlock::is_own_address_hash($ip_hash)) {
+            return new \WP_REST_Response(
+                ['message' => __('That is the address you are connecting from. Blocking it would lock you out.', 'forge12-security')],
+                400
+            );
+        }
+
         $model = new Model_IPBlock($app);
         if ($model->is_blocked($ip_hash)) {
             return new \WP_REST_Response(['message' => __('This IP is already blocked.', 'forge12-security')], 409);
@@ -280,6 +292,10 @@ class Extension_REST_Logs extends BaseControllerComponent
 
         $block->save();
         wp_cache_delete('f12sec_ip_blocks', 'forge12-security');
+
+        // Tells an add-on that keeps its own copy of the list (the loader of
+        // Extended Protection) to refresh it, as the block list page does.
+        do_action('forge12_security/firewall_data_changed');
 
         return new \WP_REST_Response([
             'message' => __('IP blocked successfully.', 'forge12-security'),

@@ -5,6 +5,7 @@ import { Shield, Check, AlertTriangle, Eye } from 'lucide-react';
 import Card from '../components/Card';
 import Toggle from '../components/Toggle';
 import SecurityAudit from '../components/SecurityAudit';
+import AppPasswords from '../components/AppPasswords';
 import useSettings from '../hooks/useSettings';
 import { showToast } from '../components/Toast';
 import { getSection } from '../utils/extensions';
@@ -153,6 +154,11 @@ const Hardening = () => {
 
     const [localValues, setLocalValues] = useState({});
 
+    // Bumped only after a save went through, so the application-password card
+    // never asks the server while the old value is still in force.
+    const [appPasswordsRefresh, setAppPasswordsRefresh] = useState(0);
+    const bumpAppPasswords = () => setAppPasswordsRefresh((n) => n + 1);
+
     useEffect(() => {
         setLocalValues((prev) => ({
             hardening_revisions_count: prev.hardening_revisions_count ?? settings.hardening_revisions_count ?? 5,
@@ -170,6 +176,9 @@ const Hardening = () => {
     const handleToggle = async (key, value) => {
         const result = await saveSettings({ [key]: value });
         if (result) {
+            if ('hardening_disable_app_passwords' === key) {
+                bumpAppPasswords();
+            }
             showToast(__('Setting updated.', 'forge12-security'));
         }
     };
@@ -219,7 +228,7 @@ const Hardening = () => {
                     <button
                         className="f12-btn f12-btn--small f12-btn--primary"
                         style={{ marginLeft: 'auto' }}
-                        onClick={() => toggleModule('hardening', true).then(() => showToast(__('Hardening is on. The measures below now apply.', 'forge12-security')))}
+                        onClick={() => toggleModule('hardening', true).then((ok) => { if (false !== ok) { bumpAppPasswords(); } showToast(__('Hardening is on. The measures below now apply.', 'forge12-security')); })}
                     >
                         {__('Switch the module on', 'forge12-security')}
                     </button>
@@ -360,6 +369,13 @@ const Hardening = () => {
                     <Link to={ROUTES.SILENTSHIELD}>{__('Open SilentShield', 'forge12-security')}</Link>
                 </p>
             </Card>
+
+            {/* Read-only list of every application password on the site. It
+                reloads after a saved change to a switch that decides whether
+                they work, so the "switched off" notice follows the toggle. */}
+            <AppPasswords
+                refreshKey={appPasswordsRefresh}
+            />
 
             {/* Password Policy */}
             <Card title={__('Password Policy', 'forge12-security')}>
@@ -512,6 +528,19 @@ const Hardening = () => {
                         description={__('Automatic Security Headers', 'forge12-security')}
                     />
                 </div>
+                {/* includeSubDomains is off by default: a browser that saw it
+                    refuses plain HTTP on every subdomain for a year, and nothing
+                    on this site can take that back. */}
+                {!!settings.hardening_security_headers && (
+                    <div className="f12-hardening-expand">
+                        <Toggle
+                            checked={!!settings.hardening_hsts_include_subdomains}
+                            onChange={(v) => handleToggle('hardening_hsts_include_subdomains', v)}
+                            label={__('Include subdomains in HSTS', 'forge12-security')}
+                            description={__('HSTS then also applies to every subdomain of this domain. Browsers refuse plain HTTP there for a year, and that cannot be undone from this site. Turn this on only once every subdomain is reachable over HTTPS.', 'forge12-security')}
+                        />
+                    </div>
+                )}
                 <div className="f12-hardening-expand">
                     <div className="f12-form-group">
                         <label>{__('Content-Security-Policy', 'forge12-security')}</label>

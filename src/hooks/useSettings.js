@@ -56,7 +56,12 @@ export function useSettings() {
         setLoading(false);
     }, []);
 
-    const saveSettings = useCallback(async (newSettings) => {
+    /*
+     * `options.onError` receives what the server answered when it refused the
+     * save: a 400 names the reason in `message`, and for the address lists the
+     * rejected lines in `invalid`. Without it a refusal only rolls back.
+     */
+    const saveSettings = useCallback(async (newSettings, options = {}) => {
         const prev = settingsRef.current;
         const changes = changedKeys(newSettings, prev);
 
@@ -84,6 +89,9 @@ export function useSettings() {
             console.error('Failed to save settings:', err);
             setSettings(prev);
             setSaving(false);
+            if (typeof options.onError === 'function') {
+                options.onError(err);
+            }
             return false;
         }
     }, []);

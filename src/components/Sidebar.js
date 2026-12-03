@@ -1,7 +1,7 @@
 import { NavLink } from 'react-router-dom';
 import { __, sprintf } from '@wordpress/i18n';
 import { ROUTES, DOCS_URL, SUPPORT_URL, REVIEW_URL } from '../utils/constants';
-import { getRegisteredRoutes } from '../utils/extensions';
+import { getAddedRoutes } from '../utils/extensions';
 import { ProBadge } from './ProBadge';
 import {
     LayoutDashboard, Shield, Zap, KeyRound, Lock,
@@ -54,7 +54,7 @@ const Sidebar = () => {
     ].filter((item) => item.href);
 
     const isLicensed = window.f12Security?.isLicensed ?? false;
-    const extensionRoutes = getRegisteredRoutes();
+    const extensionRoutes = getAddedRoutes(Object.values(ROUTES));
 
     const menuItems = nestUnderParents([
         { path: ROUTES.DASHBOARD, label: __('Dashboard', 'forge12-security') },

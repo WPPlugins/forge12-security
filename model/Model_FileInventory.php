@@ -34,7 +34,9 @@ use Forge12\Security\Core\BaseModel;
  * **What this cannot do.** The list is written from what is on disk the first
  * time a scan completes, so an installation that was already compromised
  * records the intruder as part of itself. No baseline of any kind escapes
- * that; the difference is that this one stops drifting afterwards.
+ * that; the difference is that this one stops drifting afterwards. The one
+ * exception the scan makes: a file it has a finding for is never written
+ * here, so a shell it recognises is not adopted along with everything else.
  *
  * @since 3.3.22
  */

@@ -29,6 +29,10 @@ trait FilesystemHelper
     {
         global $wp_filesystem;
 
+        // An object set up elsewhere comes back below without WP_Filesystem()
+        // having run here, and the direct class reads the modes itself.
+        FilesystemModes::ensure();
+
         // WP_Filesystem() assigns the global before it knows whether the
         // method works, and leaves it there when it does not: an FTP method on
         // a server without the FTP extension, or without credentials. Writing
@@ -92,13 +96,10 @@ trait FilesystemHelper
         $fs = $this->get_filesystem();
 
         if ($fs) {
-            // FS_CHMOD_FILE is only defined once WP_Filesystem() has run; if the
-            // global $wp_filesystem was already set up elsewhere, get_filesystem()
-            // returns early and the constant is undefined. Fall back to false,
-            // which makes WP_Filesystem use its own default file mode.
-            $chmod = defined('FS_CHMOD_FILE') ? \FS_CHMOD_FILE : false;
-
-            return $fs->put_contents($file, $content, $chmod);
+            // get_filesystem() has made sure FS_CHMOD_FILE exists. Passing
+            // false instead does not help: the direct class then reads the
+            // constant itself.
+            return $fs->put_contents($file, $content, \FS_CHMOD_FILE);
         }
 
         return false;

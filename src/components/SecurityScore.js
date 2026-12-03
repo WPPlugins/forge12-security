@@ -1,3 +1,5 @@
+import { __ } from '@wordpress/i18n';
+
 const SecurityScore = ({ score = 0, maxScore = 100 }) => {
     const percentage = Math.round((score / maxScore) * 100);
     const circumference = 2 * Math.PI * 54;
@@ -74,7 +76,7 @@ const SecurityScore = ({ score = 0, maxScore = 100 }) => {
                     / {maxScore}
                 </text>
             </svg>
-            <div className="f12-score__label">Security Score</div>
+            <div className="f12-score__label">{__('Security Score', 'forge12-security')}</div>
         </div>
     );
 };

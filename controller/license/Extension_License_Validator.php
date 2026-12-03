@@ -115,7 +115,7 @@ class Extension_License_Validator extends BaseControllerComponent
      */
     public function is_licensed(): bool
     {
-        if (defined('F12_SECURITY_DEV_MODE') && F12_SECURITY_DEV_MODE) {
+        if ($this->dev_mode_active()) {
             return self::FREE_LICENSE_TYPE !== $this->license_type();
         }
 
@@ -143,8 +143,7 @@ class Extension_License_Validator extends BaseControllerComponent
      */
     public function has_valid_key(): bool
     {
-        // Dev mode bypass
-        if (defined('F12_SECURITY_DEV_MODE') && F12_SECURITY_DEV_MODE) {
+        if ($this->dev_mode_active()) {
             return true;
         }
 
@@ -153,6 +152,37 @@ class Extension_License_Validator extends BaseControllerComponent
         }
 
         return $this->entitlement()['updates'];
+    }
+
+    /**
+     * Whether F12_SECURITY_DEV_MODE may stand in for a licence here.
+     *
+     * Only on a site that declares itself 'local' or 'development'. Until
+     * 3.11.4 the constant alone was enough, so whoever could write
+     * wp-config.php on a production site unlocked every paid feature with one
+     * line. A site without WP_ENVIRONMENT_TYPE counts as production.
+     *
+     * @return bool True if dev mode is on and the site is local.
+     * @since  3.11.5
+     */
+    public function dev_mode_active(): bool
+    {
+        if (!defined('F12_SECURITY_DEV_MODE') || !F12_SECURITY_DEV_MODE) {
+            return false;
+        }
+
+        return in_array($this->environment_type(), ['local', 'development'], true);
+    }
+
+    /**
+     * The environment type WordPress reports for this site.
+     *
+     * @return string One of local, development, staging, production.
+     * @since  3.11.5
+     */
+    protected function environment_type(): string
+    {
+        return (string) wp_get_environment_type();
     }
 
     /**

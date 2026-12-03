@@ -367,12 +367,24 @@ class Extension_Scanner_KnownHashes extends BaseControllerComponent
             'forge12_security/log',
             'inventory_rebaselined',
             sprintf(
-                /* translators: 1: number of files, 2: number of plugins and themes, 3: list of folders with the number of files */
-                __('%1$d files in %2$d plugins and themes had changed since this installation recorded them, with nothing to compare them against. The malware scan found nothing in them, so they were recorded again as they are now: %3$s. This happens once, after updating to a version that keeps track of updates made outside WordPress.', 'forge12-security'),
-                array_sum($adopted),
+                /* translators: %d: number of files */
+                _n(
+                    '%d file had changed since this installation recorded it, with nothing to compare it against. The malware scan found nothing in it, so it was recorded again as it is now.',
+                    '%d files had changed since this installation recorded them, with nothing to compare them against. The malware scan found nothing in them, so they were recorded again as they are now.',
+                    (int) array_sum($adopted),
+                    'forge12-security'
+                ),
+                array_sum($adopted)
+            )
+            . ' '
+            . sprintf(
+                /* translators: 1: number of plugins and themes, 2: list of folders with the number of files */
+                _n('Plugin or theme concerned (%1$d): %2$s.', 'Plugins and themes concerned (%1$d): %2$s.', count($adopted), 'forge12-security'),
                 count($adopted),
                 implode(', ', $parts)
-            ),
+            )
+            . ' '
+            . __('This happens once, after updating to a version that keeps track of updates made outside WordPress.', 'forge12-security'),
             'info',
             ['folders' => $adopted]
         );

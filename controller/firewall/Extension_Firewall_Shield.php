@@ -217,20 +217,28 @@ class Extension_Firewall_Shield extends BaseControllerComponent
      */
     private function target_of_request(): ?array
     {
-        // Kept as sent. This is matched against literal paths and against the
-        // REST prefix; sanitize_text_field() decodes percent escapes, and a
-        // request written as /wp-admin/admin-%61jax.php would then be read as
-        // the endpoint it is pretending not to be.
-        $uri = RequestInput::uri();
+        // The path the web server resolves, decoded once, and the route
+        // WordPress dispatches, both from RequestInput, which answers those
+        // two questions for every rule the same way. Until 3.11.5 the raw URI
+        // was searched for substrings, so the query could name an endpoint the
+        // path did not address, and /wp-admin/admin-%61jax.php or
+        // /wp-json/%76uln/v1 reached the handler the shield was raised over.
+        $path = self::fold(RequestInput::path());
 
         // admin-ajax.php names its action in the request itself. Its path is
         // asked for rather than written down: wp-admin is not always at the
         // root of a domain, and a comparison against a literal is a
         // comparison that never matches on an installation in a
         // subdirectory.
-        $ajax_path = (string) (wp_parse_url(admin_url('admin-ajax.php'), PHP_URL_PATH) ?: '');
+        $ajax_path = self::fold((string) (wp_parse_url(admin_url('admin-ajax.php'), PHP_URL_PATH) ?: ''));
 
-        if ('' !== $ajax_path && str_contains($uri, $ajax_path)) {
+        // The file itself, or the file with path info behind it — Apache
+        // serves /wp-admin/admin-ajax.php/anything as admin-ajax.php. And
+        // whatever the URI says: admin-ajax.php defines DOING_AJAX before
+        // WordPress loads, so wp_doing_ajax() names the script that runs.
+        $is_ajax_path = '/' !== $ajax_path && ($path === $ajax_path || str_starts_with($path, $ajax_path . '/'));
+
+        if ($is_ajax_path || wp_doing_ajax()) {
             // Read to find out which endpoint is being addressed, nothing
             // more. This runs before the handler and decides whether the
             // request may proceed at all; a nonce check here would refuse
@@ -241,7 +249,7 @@ class Extension_Firewall_Shield extends BaseControllerComponent
             return '' === $action ? null : ['kind' => 'ajax', 'id' => $action, 'namespace' => ''];
         }
 
-        $namespace = $this->rest_namespace($uri);
+        $namespace = self::rest_namespace(RequestInput::rest_route());
 
         if ('' !== $namespace) {
             return ['kind' => 'rest', 'id' => $namespace, 'namespace' => $namespace];
@@ -251,36 +259,43 @@ class Extension_Firewall_Shield extends BaseControllerComponent
     }
 
     /**
-     * The REST namespace a request addresses, in either of the two forms.
+     * A path folded for comparison: single slashes, lower case.
      *
-     * Pretty permalinks give /wp-json/wc/store/…; without them the same call
-     * arrives as ?rest_route=/wc/store/…. A shield that only knew the first
-     * would be walked around by adding a query parameter.
+     * Decoding is RequestInput's job and happens once, as on the server.
+     * Folded here because the comparison has to hold on every host: a
+     * case-insensitive file system serves Admin-Ajax.php, and a web server
+     * serves /wp-admin//admin-ajax.php as admin-ajax.php.
      *
-     * @param string $uri The request URI.
+     * @param string $path A decoded URL path.
+     * @return string
+     * @since  3.11.5
+     */
+    private static function fold(string $path): string
+    {
+        $path = (string) preg_replace('~[/\\\\]+~', '/', $path);
+
+        return strtolower('/' . ltrim($path, '/'));
+    }
+
+    /**
+     * The REST namespace a route belongs to.
+     *
+     * The route is the one WordPress dispatches (RequestInput::rest_route()),
+     * so both spellings are covered — /wp-json/wc/store/… and
+     * ?rest_route=/wc/store/… — in WordPress' own order: a rest_route
+     * parameter, posted or in the query, decides over the path, and a
+     * /wp-json/ written into the query addresses nothing.
+     *
+     * @param string $route The route, e.g. '/wc/store/cart', or ''.
      * @return string Namespace like "wc/store", or ''.
      */
-    private function rest_namespace(string $uri): string
+    private static function rest_namespace(string $route): string
     {
-        $path = '';
-
-        if (preg_match('~/wp-json/(.+)~', $uri, $m)) {
-            $path = $m[1];
-        } else {
-            $query = (string) wp_parse_url($uri, PHP_URL_QUERY);
-            parse_str($query, $params);
-
-            if (!empty($params['rest_route'])) {
-                $path = ltrim((string) $params['rest_route'], '/');
-            }
-        }
-
-        if ('' === $path) {
+        if ('' === $route) {
             return '';
         }
 
-        $path = (string) strtok($path, '?');
-        $parts = array_values(array_filter(explode('/', $path)));
+        $parts = array_values(array_filter(explode('/', self::fold($route))));
 
         if ([] === $parts) {
             return '';
@@ -322,7 +337,9 @@ class Extension_Firewall_Shield extends BaseControllerComponent
                 continue;
             }
 
-            if (str_contains((string) $key, '/' . $target['namespace'] . '/')) {
+            // Both sides in lower case: the namespace of the request is
+            // folded, and the REST server would dispatch either spelling.
+            if (str_contains(strtolower((string) $key), '/' . $target['namespace'] . '/')) {
                 $owner = $this->owner_of($entry);
 
                 if ('' !== $owner) {

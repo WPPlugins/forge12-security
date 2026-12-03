@@ -3,6 +3,7 @@ import { __, sprintf } from '@wordpress/i18n';
 import Modal from './Modal';
 import { showToast } from './Toast';
 import useApi from '../hooks/useApi';
+import { getSection } from '../utils/extensions';
 
 /**
  * The whole record a database finding is about.
@@ -94,6 +95,14 @@ const DatabaseRecordModal = ({ finding, onClose, onChanged }) => {
         }
     };
 
+    // Putting the row back from a restore point is part of Forge12 Security Pro.
+    // Without it the slot stays empty: no button, greyed out or otherwise.
+    const RestoreAction = getSection('scanner', 'db_restore_action');
+    const restored = () => {
+        onChanged && onChanged();
+        onClose();
+    };
+
     const trash = finding.remove_label === 'trash';
     const removeLabel = trash ? __('Move to trash', 'forge12-security') : __('Delete record', 'forge12-security');
     const removeQuestion = trash
@@ -144,6 +153,9 @@ const DatabaseRecordModal = ({ finding, onClose, onChanged }) => {
                             <p className="f12-text-danger">
                                 {sprintf(__('The value is longer than %s characters. Only the beginning is shown, and it cannot be edited here.', 'forge12-security'), Number(record.max_bytes).toLocaleString())}
                             </p>
+                        )}
+                        {mode === 'view' && typeof RestoreAction === 'function' && (
+                            <RestoreAction finding={finding} onDone={restored} />
                         )}
                         {mode === 'view' && (
                             <>

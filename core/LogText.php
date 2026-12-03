@@ -67,6 +67,24 @@ class LogText
     }
 
     /**
+     * Package a counted template (the two forms given to _n()) for storage.
+     *
+     * The literal _n() call has to stay at the call site too, for the
+     * extractor; this keeps the count so the right form is picked when the
+     * row is read.
+     *
+     * @param string $single The untranslated singular form.
+     * @param string $plural The untranslated plural form.
+     * @param int    $count  The number that decides the form.
+     * @param array  $args   The values for the placeholders, in order.
+     * @return array The entry to store under LogText::KEY.
+     */
+    public static function plural(string $single, string $plural, int $count, array $args = []): array
+    {
+        return self::of($single, $args) + ['p' => $plural, 'n' => $count];
+    }
+
+    /**
      * The sentence for a stored row, in the current language.
      *
      * @param string       $stored  The description as it was written.
@@ -85,10 +103,17 @@ class LogText
         $template = (string) $data[self::KEY]['t'];
         $args     = isset($data[self::KEY]['a']) ? (array) $data[self::KEY]['a'] : [];
 
-        // translate() rather than __(): the string is a variable here, and the
-        // extractor is fed by the __() at the call site that wrote the row.
-        // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText
-        $translated = translate($template, 'forge12-security');
+        if (isset($data[self::KEY]['p'], $data[self::KEY]['n'])) {
+            // A counted sentence, stored by plural(). The extractor is fed by
+            // the _n() at the call site.
+            // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralSingular, WordPress.WP.I18n.NonSingularStringLiteralPlural
+            $translated = _n($template, (string) $data[self::KEY]['p'], (int) $data[self::KEY]['n'], 'forge12-security');
+        } else {
+            // translate() rather than __(): the string is a variable here, and the
+            // extractor is fed by the __() at the call site that wrote the row.
+            // phpcs:ignore WordPress.WP.I18n.LowLevelTranslationFunction, WordPress.WP.I18n.NonSingularStringLiteralText
+            $translated = translate($template, 'forge12-security');
+        }
 
         if (empty($args)) {
             return $translated;

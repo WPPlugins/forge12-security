@@ -3,7 +3,7 @@
  * @formatter:off
  * Plugin Name:       Forge12 Security
  * Description:       Comprehensive WordPress security plugin with firewall, 2FA, file integrity monitoring, malware scanner, rate limiting, and tools to support data protection.
- * Version:           3.11.4
+ * Version:           3.11.5
  * Requires at least: 6.2
  * Requires PHP:      8.1
  * Author:            Forge12 Interactive GmbH
@@ -26,7 +26,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
-define('F12_SECURITY_VERSION', '3.11.4');
+define('F12_SECURITY_VERSION', '3.11.5');
 define('F12_SECURITY_FILE', __FILE__);
 define('F12_SECURITY_DIR', plugin_dir_path(__FILE__));
 define('F12_SECURITY_URL', plugin_dir_url(__FILE__));
@@ -42,12 +42,15 @@ require_once F12_SECURITY_DIR . 'core/BaseModel.php';
 require_once F12_SECURITY_DIR . 'core/Secret.php';
 require_once F12_SECURITY_DIR . 'core/Crypto.php';
 require_once F12_SECURITY_DIR . 'core/Reauthentication.php';
+require_once F12_SECURITY_DIR . 'core/AtomicTransient.php';
 require_once F12_SECURITY_DIR . 'core/FileVault.php';
 add_action('admin_init', [\Forge12\Security\Core\FileVault::class, 'migrate_legacy'], 30);
 add_action('init', [\Forge12\Security\Core\FileVault::class, 'schedule_migration'], 30);
 add_action('f12sec_vault_migrate', [\Forge12\Security\Core\FileVault::class, 'migrate_legacy']);
 require_once F12_SECURITY_DIR . 'core/FilesystemHelper.php';
 require_once F12_SECURITY_DIR . 'core/PathMap.php';
+require_once F12_SECURITY_DIR . 'core/FilesystemModes.php';
+require_once F12_SECURITY_DIR . 'core/SensitiveFiles.php';
 require_once F12_SECURITY_DIR . 'core/KnownBadFiles.php';
 require_once F12_SECURITY_DIR . 'core/KnownArtifacts.php';
 require_once F12_SECURITY_DIR . 'core/ReportLevel.php';
@@ -58,6 +61,9 @@ require_once F12_SECURITY_DIR . 'core/RequestInput.php';
 require_once F12_SECURITY_DIR . 'core/ScanExclusions.php';
 require_once F12_SECURITY_DIR . 'core/WriteAccess.php';
 require_once F12_SECURITY_DIR . 'core/CronHealth.php';
+require_once F12_SECURITY_DIR . 'core/CronHooks.php';
+require_once F12_SECURITY_DIR . 'core/UploadsHtaccess.php';
+require_once F12_SECURITY_DIR . 'core/CsvCell.php';
 require_once F12_SECURITY_DIR . 'core/TrustedIPs.php';
 require_once F12_SECURITY_DIR . 'core/TrustedProxies.php';
 require_once F12_SECURITY_DIR . 'core/BotVerification.php';
@@ -112,6 +118,7 @@ require_once F12_SECURITY_DIR . 'model/Model_RateLimit.php';
 require_once F12_SECURITY_DIR . 'model/Model_DatabaseFinding.php';
 require_once F12_SECURITY_DIR . 'model/Model_LiveTraffic.php';
 require_once F12_SECURITY_DIR . 'model/Model_AIBotHit.php';
+require_once F12_SECURITY_DIR . 'model/Model_BotHit.php';
 require_once F12_SECURITY_DIR . 'model/Model_RestRoute.php';
 
 // Additional models (FileBackup, DatabaseSnapshot, CountryBlock, IPRange loaded separately)
@@ -150,6 +157,7 @@ use Forge12\Security\Model\Model_RateLimit;
 use Forge12\Security\Model\Model_DatabaseFinding;
 use Forge12\Security\Model\Model_LiveTraffic;
 use Forge12\Security\Model\Model_AIBotHit;
+use Forge12\Security\Model\Model_BotHit;
 use Forge12\Security\Model\Model_RestRoute;
 use Forge12\Security\Controller\Extension_Firewall_WAF;
 
@@ -253,12 +261,57 @@ class Forge12_Security extends BaseApp
     }
 
     /**
+     * Remove the settings of Pro functions that were taken out.
+     *
+     * Google Safe Browsing and the content scan were removed from Forge12
+     * Security Pro, and the switches for them from this plugin. For the same
+     * reason as with reCAPTCHA the stored values go too: one of them is an API
+     * key for Google, kept for a service nothing here speaks to any more.
+     *
+     * Not the firewall_404_limit_* keys of Pro's removed 404 limit. Pro carries
+     * a switched-on one over into this plugin's 404 limit when it is updated,
+     * removes them itself, and this plugin may be updated first.
+     *
+     * @return void
+     */
+    private function forget_retired_pro_settings(): void
+    {
+        $settings = get_option('f12_security_settings', []);
+
+        if (!is_array($settings)) {
+            return;
+        }
+
+        $obsolete = [
+            'safe_browsing_enabled',
+            'safe_browsing_api_key',
+            'scanner_content_scan',
+        ];
+
+        $found = false;
+
+        foreach ($obsolete as $key) {
+            if (array_key_exists($key, $settings)) {
+                unset($settings[$key]);
+                $found = true;
+            }
+        }
+
+        if ($found) {
+            update_option('f12_security_settings', $settings);
+        }
+    }
+
+    /**
      * Run database schema upgrades when the plugin version changes.
      *
      * @return void
      */
     protected function maybe_upgrade(): void
     {
+        // Tables whose definition changed without a version jump in between.
+        self::upgrade_revised_schemas();
+
         $installed_version = get_option('f12_security_version', '0');
 
         if (version_compare($installed_version, F12_SECURITY_VERSION, '<')) {
@@ -278,6 +331,7 @@ class Forge12_Security extends BaseApp
                 Model_DatabaseFinding::get_schema(),
                 Model_LiveTraffic::get_schema(),
                 Model_AIBotHit::get_schema(),
+                Model_BotHit::get_schema(),
                 Model_RestRoute::get_schema(),
             ];
 
@@ -297,6 +351,7 @@ class Forge12_Security extends BaseApp
             self::drop_leftover_table_parts();
 
             $this->forget_recaptcha_settings();
+            $this->forget_retired_pro_settings();
 
             // A login threshold of five counted page views, not attempts, and
             // a two-step 2FA sign-in spends three of them.
@@ -333,13 +388,149 @@ class Forge12_Security extends BaseApp
             // timestamps to decide where to carry on.
             self::shift_scanner_timestamps_to_utc();
 
+            // The observed REST routes, which 3.7.0 added in local time.
+            self::shift_rest_route_timestamps_to_utc();
+
             // Blocks the request limit, the lockout and the decoy URLs wrote before 3.10.0.
             if (version_compare($installed_version, '3.10.1', '<')) {
                 self::drop_automatic_ip_blocks();
             }
 
+            // Firewall exceptions written while every pattern saw path and query.
+            if (version_compare($installed_version, '3.11.5', '<')) {
+                self::mark_legacy_waf_exceptions();
+            }
+
             update_option('f12_security_version', F12_SECURITY_VERSION);
         }
+    }
+
+    /**
+     * Apply table definitions whose revision is newer than the stored one.
+     *
+     * dbDelta otherwise runs only on a version jump, and a table built by an
+     * earlier build of the same version keeps its old shape: an insert naming
+     * a column it lacks fails, and learning mode would record nothing without
+     * saying so. The stored revisions are one autoloaded option, so a current
+     * installation pays one array lookup per request and no query.
+     *
+     * A definition that could not be applied (no ALTER privilege, for one) is
+     * tried again after an hour rather than on every request.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    private static function upgrade_revised_schemas(): void
+    {
+        $revised = [
+            'f12sec_waf_learning' => [
+                Model_WAFLearningEntry::SCHEMA_REVISION,
+                [Model_WAFLearningEntry::class, 'get_schema'],
+                'sources',
+            ],
+            // A new table: an installation already on this version gets it
+            // here, without waiting for the next version jump.
+            'f12sec_bot_hits' => [
+                Model_BotHit::SCHEMA_REVISION,
+                [Model_BotHit::class, 'get_schema'],
+                'estimated',
+            ],
+        ];
+
+        $stored = get_option('f12_security_schema_revisions', []);
+        $stored = is_array($stored) ? $stored : [];
+        $changed = false;
+
+        foreach ($revised as $table => [$revision, $schema, $column]) {
+            if ((int)($stored[$table] ?? 0) >= $revision) {
+                continue;
+            }
+
+            if (get_transient('f12sec_schema_retry_' . $table)) {
+                continue;
+            }
+
+            require_once(ABSPATH . 'wp-admin/includes/upgrade.php');
+            dbDelta(call_user_func($schema));
+
+            global $wpdb;
+            $full = $wpdb->prefix . $table;
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery -- table name composed from the prefix and a literal.
+            $present = null !== $wpdb->get_var($wpdb->prepare("SHOW COLUMNS FROM `$full` LIKE %s", $column));
+
+            if ($present) {
+                $stored[$table] = $revision;
+                $changed = true;
+            } else {
+                set_transient('f12sec_schema_retry_' . $table, 1, HOUR_IN_SECONDS);
+            }
+        }
+
+        if ($changed) {
+            update_option('f12_security_schema_revisions', $stored, true);
+        }
+    }
+
+    /**
+     * Mark the firewall exceptions written against a parameter before 3.11.5.
+     *
+     * Since 3.11.5 a pattern without a '?' is compared with the request path
+     * only. An exception written earlier against a parameter (`#action=foo#`)
+     * would stop holding, and the integration it was made for would be refused
+     * after the update. Marked entries are compared with path and query as well.
+     * Only patterns containing '=' or '&' are marked; every other one stays
+     * matched to the path, see pattern_names_a_parameter().
+     * The name is Extension_Firewall_WAF::WHITELIST_LEGACY_KEY; that class is
+     * not loaded yet when the upgrade runs.
+     *
+     * @return void
+     * @since  3.11.5
+     */
+    private static function mark_legacy_waf_exceptions(): void
+    {
+        $whitelist = get_option('f12sec_waf_whitelist', []);
+
+        if (!is_array($whitelist) || [] === $whitelist) {
+            return;
+        }
+
+        $changed = false;
+
+        foreach ($whitelist as $index => $entry) {
+            if (is_array($entry) && empty($entry['legacy_full_uri']) && self::pattern_names_a_parameter((string) ($entry['url_pattern'] ?? ''))) {
+                $whitelist[$index]['legacy_full_uri'] = true;
+                $changed = true;
+            }
+        }
+
+        if ($changed) {
+            update_option('f12sec_waf_whitelist', $whitelist);
+        }
+    }
+
+    /**
+     * Whether an exception pattern is recognisably written against the query.
+     *
+     * Only such a pattern is marked as old: one that names a path without
+     * an anchor (`#admin-ajax\.php#`) would, compared with the query as well,
+     * let any path through that carries the name as a parameter value.
+     *
+     * @param string $pattern The stored pattern, with its delimiters.
+     * @return bool True when the pattern body contains '=' or '&'.
+     * @since  3.11.5
+     */
+    private static function pattern_names_a_parameter(string $pattern): bool
+    {
+        if (strlen($pattern) < 2) {
+            return false;
+        }
+
+        $pairs   = ['(' => ')', '{' => '}', '[' => ']', '<' => '>'];
+        $closing = $pairs[$pattern[0]] ?? $pattern[0];
+        $end     = strrpos($pattern, $closing);
+        $body    = (false !== $end && $end > 0) ? substr($pattern, 1, $end - 1) : $pattern;
+
+        return str_contains($body, '=') || str_contains($body, '&');
     }
 
     /**
@@ -549,6 +740,44 @@ class Forge12_Security extends BaseApp
         }
 
         update_option('f12sec_timestamps_utc_scanner', 'done', false);
+    }
+
+    /**
+     * Move the timestamps of the observed REST routes onto UTC.
+     *
+     * The table came with 3.7.0, after both earlier moves, and was written in
+     * the site's local time again. first_seen and last_seen are written in
+     * UTC now and shown in local time by the REST answer that lists them.
+     *
+     * Same rules as the two moves before: today's offset, guarded by its own
+     * option so a second upgrade cannot move the same rows twice, public so a
+     * test can drive it.
+     *
+     * @return void
+     */
+    public static function shift_rest_route_timestamps_to_utc(): void
+    {
+        if (get_option('f12sec_timestamps_utc_rest_routes') === 'done') {
+            return;
+        }
+
+        global $wpdb;
+
+        $offset = (int) wp_timezone()->getOffset(new \DateTimeImmutable('now'));
+        $table  = $wpdb->prefix . 'f12sec_rest_routes';
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery -- One-off migration on upgrade.
+        if (0 !== $offset && $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table) {
+            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- table name from $wpdb->prefix; the value is a bound integer.
+            $wpdb->query($wpdb->prepare(
+                "UPDATE `$table` SET first_seen = DATE_SUB(first_seen, INTERVAL %d SECOND), last_seen = DATE_SUB(last_seen, INTERVAL %d SECOND)",
+                $offset,
+                $offset
+            ));
+        }
+        // phpcs:enable WordPress.DB.DirectDatabaseQuery
+
+        update_option('f12sec_timestamps_utc_rest_routes', 'done', false);
     }
 
     /**
@@ -997,6 +1226,11 @@ class Forge12_Security extends BaseApp
             // Challenge timeout: wrong answers over a day, then minutes of waiting. 0 failures = no timeout.
             'challenge_lockout_failures'    => 20,
             'challenge_lockout_minutes'     => 15,
+            // After the challenge page went unanswered several times: 'pass'
+            // lets a page view through (never after a honeypot hit or a
+            // disproven crawler claim), 'help' keeps asking and offers the help
+            // page, 'lock' starts the timeout above. See Challenge_Gate.
+            'challenge_unanswered_action'   => 'pass',
             'rate_limit_crawler_requests'   => 120,
             'rate_limit_login_requests'     => 15,
 
@@ -1049,6 +1283,9 @@ class Forge12_Security extends BaseApp
             'hardening_disable_xmlrpc'          => true,
             'hardening_disable_file_edit'       => true,
             'hardening_security_headers'        => true,
+            // HSTS for subdomains too. Off: it locks every plain-HTTP
+            // subdomain out of browsers for a year, beyond WordPress's reach.
+            'hardening_hsts_include_subdomains' => false,
             'hardening_block_php_uploads'       => true,
             'hardening_prevent_user_enum'       => true,
             'hardening_restrict_rest_api'       => false,
@@ -1097,6 +1334,8 @@ class Forge12_Security extends BaseApp
             'hardening_silentshield_report_humans' => false,
             'hardening_silentshield_use_feed'      => false,
             'hardening_silentshield_feed_mode'     => 'log',
+            // Show a challenged visitor without JavaScript the unblock code inside <noscript>. Off: bots without JavaScript see it too.
+            'hardening_silentshield_noscript_code' => false,
 
             // Hardening – HIBP Passwort-Check
             'hardening_hibp_check' => false,
@@ -1141,7 +1380,6 @@ class Forge12_Security extends BaseApp
             'scanner_vuln_check'             => false,
             'scanner_abandon_check'          => true,
             'scanner_abandon_threshold_days' => 730,
-            'scanner_content_scan'           => false,
             'scanner_heuristic_enabled'      => false,
             'scanner_heuristic_threshold'    => 50,
             'scanner_malware_scope'          => 'full',
@@ -1194,18 +1432,9 @@ class Forge12_Security extends BaseApp
             'scanner_db_scan_comments'       => true,
             'scanner_db_scan_options'        => true,
 
-            'safe_browsing_enabled'          => false,
-            'safe_browsing_api_key'          => '',
-
             // Rate limiting – REST API
             'rate_limit_rest_requests'      => 120,
             'rate_limit_rest_window'        => 60,
-
-            // 404 Rate Limiting
-            'firewall_404_limit_enabled'        => false,
-            'firewall_404_limit_requests'       => 20,
-            'firewall_404_limit_window'         => 60,
-            'firewall_404_limit_block_duration' => 3600,
 
             // GeoIP blocking mode and bypass
             'geoip_block_mode'      => 'blacklist',
@@ -1247,6 +1476,11 @@ class Forge12_Security extends BaseApp
             // would quietly go silent on every site that missed an update.
             // Server side only, one request per vendor list and week.
             'firewall_bot_ranges_autoupdate' => true,
+            // Off by default: the lists are public and the download needs
+            // nothing about the site. Switched on, the request names the site
+            // address in its User-Agent, for operators who want the vendors
+            // to see who is asking.
+            'firewall_bot_ranges_identify_site' => false,
 
             // Live Traffic
             'live_traffic_enabled'      => false,
@@ -1536,14 +1770,14 @@ class Forge12_Security extends BaseApp
 
         if (!is_dir($base)) {
             wp_mkdir_p($base);
+        }
 
-            // Deny direct access on Apache; harmless elsewhere.
-            if (is_dir($base) && !file_exists($base . '.htaccess')) {
-                file_put_contents($base . '.htaccess', "Deny from all\n");
-            }
-            if (is_dir($base) && !file_exists($base . 'index.php')) {
-                file_put_contents($base . 'index.php', "<?php\n// Silence is golden.\n");
-            }
+        // Deny direct access on Apache; harmless elsewhere. Checked on every
+        // call rather than only when the folder is created, so a guard that
+        // went missing, or one an earlier version wrote in Apache 2.2 syntax
+        // or as an index.php, is put right (F12S-63, F12S-86).
+        if (is_dir($base) && (!file_exists($base . '.htaccess') || !file_exists($base . 'index.html') || file_exists($base . 'index.php'))) {
+            \Forge12\Security\Core\FileVault::protect_directory($base);
         }
 
         if ('' === $subdir) {
@@ -1567,10 +1801,8 @@ class Forge12_Security extends BaseApp
      */
     public function is_licensed(): bool
     {
-        if (defined('F12_SECURITY_DEV_MODE') && F12_SECURITY_DEV_MODE) {
-            return true;
-        }
-
+        // F12_SECURITY_DEV_MODE is answered by the validator, which honours it
+        // only on a local or development site.
         $license = $this->get_controller(ControllerLicense::class);
         if ($license) {
             return $license->is_licensed();
@@ -1633,6 +1865,7 @@ class Forge12_Security extends BaseApp
             Model_DatabaseFinding::get_schema(),
             Model_LiveTraffic::get_schema(),
             Model_AIBotHit::get_schema(),
+            Model_BotHit::get_schema(),
             Model_RestRoute::get_schema(),
         ];
 
@@ -1669,8 +1902,11 @@ class Forge12_Security extends BaseApp
         // time activation runs, and wp_schedule_event() rejects a recurrence it
         // cannot resolve. Extension_Scanner_FileIntegrity::sync_scan_schedule()
         // moves the event onto the configured interval on the next request.
+        // The first run waits half an hour (the malware scan follows at an
+        // hour): due at once, it set wp-cron off while that move was
+        // rewriting the schedule, and the event could be lost.
         if (!wp_next_scheduled('f12sec_file_integrity_scan')) {
-            wp_schedule_event(time(), 'twicedaily', 'f12sec_file_integrity_scan');
+            wp_schedule_event(time() + 30 * MINUTE_IN_SECONDS, 'twicedaily', 'f12sec_file_integrity_scan');
         }
         // Not scheduled here. The vulnerability lookup is the one job that
         // talks to a third party, so it is planned when somebody enables it and
@@ -1725,21 +1961,9 @@ class Forge12_Security extends BaseApp
      */
     public static function deactivate(): void
     {
-        wp_clear_scheduled_hook('f12sec_file_integrity_scan');
-        wp_clear_scheduled_hook('f12sec_db_integrity_scan');
-        wp_clear_scheduled_hook('f12sec_rate_limit_cleanup');
-        wp_clear_scheduled_hook('f12sec_ip_block_cleanup');
-        wp_clear_scheduled_hook('f12sec_log_cleanup');
-        wp_clear_scheduled_hook('f12sec_geoip_update');
-        wp_clear_scheduled_hook('f12sec_learning_mode_end');
-        wp_clear_scheduled_hook('f12sec_vulnerability_scan');
-        wp_clear_scheduled_hook('f12sec_malware_scan');
-        wp_clear_scheduled_hook('f12sec_db_scan');
-        wp_clear_scheduled_hook('f12sec_root_watch');
-        wp_clear_scheduled_hook(BotVerification::CRON_HOOK);
-        wp_clear_scheduled_hook(Extension_Hardening_SilentShieldSignals::SEND_HOOK);
-        wp_clear_scheduled_hook(Extension_Hardening_SilentShieldFeed::FETCH_HOOK);
-        wp_clear_scheduled_hook(CronHealth::HOOK);
+        // One list for deactivation and uninstall (core/CronHooks.php); the
+        // hand-kept list here had fallen seven hooks behind.
+        \Forge12\Security\Core\CronHooks::clear_all(true);
 
         flush_rewrite_rules();
     }

@@ -147,7 +147,7 @@ const DDoS = () => {
                         onChange={handleModuleToggle}
                         label={__('Enable Rate Limiting', 'forge12-security')}
                         description={__('Limits request frequency to prevent brute-force and DDoS attacks.', 'forge12-security')}
-                        hint={__('Tracks how many requests each IP makes within a time window. IPs exceeding the limit are temporarily blocked.', 'forge12-security')}
+                        hint={__('Tracks how many requests each IP makes within a time window. An address over the limit is asked to pass a check, or has the request refused until its count drops; it is not put on the block list.', 'forge12-security')}
                     />
                 )}
             </Card>

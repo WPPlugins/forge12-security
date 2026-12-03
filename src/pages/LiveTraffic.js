@@ -3,7 +3,6 @@ import { __ } from '@wordpress/i18n';
 import Card from '../components/Card';
 import WhoisModal from '../components/WhoisModal';
 import { showToast } from '../components/Toast';
-import { ProUpsell } from '../components/ProBadge';
 import useApi from '../hooks/useApi';
 import useSettings from '../hooks/useSettings';
 import { parseStoredDate } from '../utils/datetime';
@@ -530,13 +529,9 @@ const LiveTraffic = () => {
                 </div>
             </div>
 
-            {!(window.f12Security?.isLicensed ?? false) && (
-                <div style={{ marginBottom: 16 }}>
-                    <ProUpsell>
-                        {__('Recording security-relevant requests only (errors, blocks and login attempts), kept for 24 hours. Pro records every request, keeps it longer and adds city lookup.', 'forge12-security')}
-                    </ProUpsell>
-                </div>
-            )}
+            <p className="f12-text-secondary" style={{ marginTop: 0, marginBottom: 16 }}>
+                {__('Recording security-relevant requests only (errors, blocks and login attempts), kept as long as set under Settings, Live Traffic.', 'forge12-security')}
+            </p>
 
             {summary && (
                 <div className="f12-stats-row">
