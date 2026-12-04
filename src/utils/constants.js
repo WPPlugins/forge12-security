@@ -102,4 +102,5 @@ export const EVENT_TYPES = [
     'silentshield_pepper_fetched',
     'silentshield_service_paused',
     'silentshield_exchange',
+    'silentshield_unchecked',
 ];

@@ -294,6 +294,75 @@ const describeServerKey = (code, hasKey, loginCheckOn, agreementMissing) => {
     }
 };
 
+/**
+ * Logins let through without the behaviour check (F12S-122): why, and where to look.
+ *
+ * @param {string} reason Code the login check wrote to the log (see note_unchecked()).
+ * @return {{text: string, href: string, linkLabel: string}} What to say and where to look.
+ */
+const describeUnchecked = (reason) => {
+    switch (reason) {
+        case 'quota':
+            return {
+                text: __('Your SilentShield quota is used up.', 'forge12-security'),
+                href: serviceLink('/app/settings/billing'),
+                linkLabel: __('Check your plan in the SilentShield dashboard', 'forge12-security'),
+            };
+        case 'paused':
+            return {
+                text: __('SilentShield has paused the check for your account.', 'forge12-security'),
+                href: serviceLink('/login'),
+                linkLabel: __('Check your account in the SilentShield dashboard', 'forge12-security'),
+            };
+        case 'key':
+            return {
+                text: __('SilentShield did not accept the website key.', 'forge12-security'),
+                href: serviceLink('/app/api-keys'),
+                linkLabel: __('Check the key in the SilentShield dashboard', 'forge12-security'),
+            };
+        case 'rate':
+            return {
+                text: __('SilentShield asked the plugin to slow down.', 'forge12-security'),
+                href: serviceLink('/login'),
+                linkLabel: __('Check your account in the SilentShield dashboard', 'forge12-security'),
+            };
+        default:
+            return {
+                text: __('SilentShield gave no usable verdict.', 'forge12-security'),
+                href: serviceLink('/login'),
+                linkLabel: __('Check your account in the SilentShield dashboard', 'forge12-security'),
+            };
+    }
+};
+
+const UncheckedNotice = ({ reason, time, now }) => {
+    const info = describeUnchecked(reason);
+    return (
+        <div className="f12-notice f12-notice--warning f12-ss-notice" role="status">
+            <AlertTriangle size={18} aria-hidden="true" />
+            <div>
+                <strong>
+                    {time
+                        ? sprintf(
+                            /* translators: %s: how long ago, e.g. "5 minutes ago" */
+                            __('Logins were let through without the behaviour check (%s).', 'forge12-security'),
+                            ago(time, now)
+                        )
+                        : __('Logins are let through without the behaviour check.', 'forge12-security')}
+                </strong>
+                {' '}
+                {info.text}
+                {' '}
+                <a href={info.href} target="_blank" rel="noopener noreferrer">
+                    {info.linkLabel} <ExternalLink size={11} />
+                </a>
+                {' · '}
+                <Link to={ROUTES.LOGS}>{__('See the log', 'forge12-security')}</Link>
+            </div>
+        </div>
+    );
+};
+
 const KeyStatus = ({ info, checked }) => (
     <div className={`f12-ss-keystatus f12-ss-keystatus--${info.tone}`}>
         <span className="f12-ss-dot" />
@@ -465,6 +534,10 @@ const SilentShield = () => {
     const diagnosis = status?.diagnosis;
     const checkedText = diagnosis?.time ? sprintf(__('Checked %s', 'forge12-security'), ago(diagnosis.time, now)) : '';
     const websiteStatus = describeWebsiteKey(diagnosis?.website, hasWebsiteKey);
+    // Logins let through unchecked: the log of the last 24 h says so, or the last key
+    // check found the website key refused while the login check is on (F12S-122).
+    const unchecked = status?.unchecked
+        || (diagnosis?.website === 'invalid' && settings.hardening_silentshield_enabled ? { reason: 'key', time: 0 } : null);
     const serverStatus = describeServerKey(diagnosis?.server, hasServerKey, !!settings.hardening_silentshield_enabled, agreementMissing);
 
     // Both keys, always together and always alike, in the first-run view and in the connected one.
@@ -755,6 +828,8 @@ const SilentShield = () => {
 
             {connected && (
                 <>
+                    {unchecked && <UncheckedNotice reason={unchecked.reason} time={unchecked.time} now={now} />}
+
                     {agreementMissing && (
                         <div className="f12-notice f12-notice--warning f12-ss-notice">
                             <AlertTriangle size={18} />

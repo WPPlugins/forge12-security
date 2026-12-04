@@ -12,6 +12,7 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+use Forge12\Security\Controller\Extension_Scanner_FileBlock;
 use Forge12\Security\Controller\Extension_Scanner_FindingGuide;
 
 /**
@@ -69,6 +70,8 @@ final class AlertReport
         'rate_limited_crawler',
         'rate_limited_404',
         'country_blocked',
+        // Logged by the add-on's address-range block: a refused request like the others.
+        'ip_range_blocked',
     ];
 
     /** Events that are the plugin refusing a request. */
@@ -462,7 +465,7 @@ final class AlertReport
                 ? (!in_array($type, ['file_modified', 'malware_detected', 'executable_in_data_dir', 'unpublished_core_file', 'file_blocked', 'file_returned'], true) ? $description : '')
                 : ('' !== $component ? $description : ''),
             'context' => self::context($type, $details),
-            'done'    => self::done($type, $settings, $blocked),
+            'done'    => self::done($type, $settings, $blocked, $finding && !$blocked && '' !== $file && class_exists(Extension_Scanner_FileBlock::class) ? Extension_Scanner_FileBlock::state_of($file, $settings) : ''),
             'next'    => $next,
             'next_ref' => $ref,
             'links'   => $links,
@@ -633,12 +636,25 @@ final class AlertReport
      * @param string $type     The event type.
      * @param array  $settings The plugin settings.
      * @param bool   $blocked  Whether the file was put on the block list in this batch.
+     * @param string $listed   What the block list says about the file now, when this
+     *                         batch did not put it there; see Extension_Scanner_FileBlock::state_of().
      * @return string
      */
-    private static function done(string $type, array $settings, bool $blocked): string
+    private static function done(string $type, array $settings, bool $blocked, string $listed = ''): string
     {
         if ($blocked || 'file_blocked' === $type) {
             return __('Put on the block list. Requests to this file are refused, the file itself is unchanged.', 'forge12-security');
+        }
+
+        // Listed by an earlier scan: this one had nothing to add, and "reported
+        // only" would hide the block that stands (F12S-116).
+        switch ($listed) {
+            case 'blocked':
+                return __('Already on the block list. Requests to this file are refused, the file itself is unchanged.', 'forge12-security');
+            case 'changed':
+                return __('Already on the block list; the file was changed after it was blocked. Requests to it are still refused, the file itself is unchanged.', 'forge12-security');
+            case 'off':
+                return __('On the block list, but file blocking is switched off, so requests to this file are not refused. The file itself is unchanged.', 'forge12-security');
         }
 
         if (isset(self::KIND[$type]) && class_exists(Extension_Scanner_FindingGuide::class)) {

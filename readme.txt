@@ -4,7 +4,7 @@ Tags: security, firewall, malware scanner, 2fa, login security
 Requires at least: 6.2
 Tested up to: 7.1
 Requires PHP: 8.1
-Stable tag: 3.11.6
+Stable tag: 3.11.7
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -186,7 +186,9 @@ Privacy policy: https://haveibeenpwned.com/Privacy
 A behaviour check on the login, registration and password reset forms, and the
 only feature that loads a script into a visitor's browser — on those three forms
 only. The visitor's IP address reaches the service. Operated by Forge12
-Interactive GmbH from Germany.
+Interactive GmbH from Germany. When a protected form is submitted, your server
+sends the one-time token and the path of the login page to the service to obtain
+the verdict.
 
 Further, separate switches in the Hardening settings, all off by default and all
 working from your server rather than from a visitor's browser. The first reports
@@ -271,6 +273,20 @@ nothing is fetched. Each operator's own terms and privacy policy apply:
 Only the most recent releases are listed here. The full history is in
 changelog.txt, which ships with the plugin.
 
+= 3.11.7 =
+A security fix for the SilentShield login check, less personal data in the log, and problems of the plugin itself appear in the weekly report.
+
+* Fixed: the SilentShield check on the login, registration and password reset forms let a submission through even when the service judged it a bot. A bot verdict now refuses the attempt, and the check runs before the password is checked, so its answer no longer reveals whether the password was right. When the service cannot be reached, is out of quota or does not accept the key, the login page asks for the local check instead; it can always be solved, also without JavaScript, so an outage never locks anyone out.
+* Changed: a login, registration or password reset form on the login page sent without the SilentShield check (no JavaScript, the check could not load, or a script) is now asked to solve the local check first instead of being let through. Logins from other places, such as a shop account page, are let through and logged as before.
+* New: when the SilentShield check could not run because the quota is used up, protection is paused or the key was refused, the plugin logs a warning and the SilentShield page shows it.
+* Changed: when Captcha for Contact Form 7 also uses SilentShield, the login and registration forms on the login page are checked once, by this plugin through the EU host, instead of twice.
+* Changed: the SilentShield check also sends the path of the login page, so the SilentShield dashboard shows which form was checked. No address, no query string and nothing the visitor typed is sent with it.
+* Changed: a failed sign-in, a sign-in caught by the honeypot or the behaviour check and a rejected sign-in cookie keep the attempted user name only when it belongs to an account on the site, as a lockout already did. Otherwise the log says "unknown username", so a password typed into the name field is not stored.
+* New: the weekly report has a section "Operational problems" when the country database could not be updated, a Slack or Telegram message of Forge12 Security Pro was not delivered, or a webhook was paused or held back. Weeks without such problems have no section.
+* Fixed: a block of a whole address range was never emailed. It now is, like other blocks, when "Notify on IP Block" is on.
+* Fixed: when a file that was already on the block list changed, the alert email said it was only reported. It now says whether the file is blocked, blocked for its older content, or whether blocking is switched off.
+* Fixed: the privacy page and the privacy policy draft left out Telegram even when Forge12 Security Pro sent alerts there. Slack and Telegram now appear when they are set up, naming the provider and what the alerts contain.
+
 = 3.11.6 =
 Alert emails rebuilt as one clear report, and fewer of them.
 
@@ -284,6 +300,9 @@ Alert emails rebuilt as one clear report, and fewer of them.
 * Fixed: copies of wp-config.php that some hosts place in the site root for WP-CLI (.wp-config.wp-cli.php) are reported as medium instead of critical and are no longer blocked, as long as they contain nothing but settings.
 
 == Upgrade Notice ==
+
+= 3.11.7 =
+Security fix: the SilentShield login check now refuses bots. A failed sign-in no longer stores user names that do not belong to an account, and the weekly report names problems of the plugin itself.
 
 = 3.11.6 =
 Alert emails are now one report sorted by severity, and an unchanged finding is no longer emailed after every scan. Choose how much is emailed under Settings.

@@ -115,6 +115,7 @@ delete_option('f12sec_ss_feed');
 delete_option('f12sec_ss_feed_meta');
 delete_option('f12sec_ss_feed_offset');
 delete_option('f12sec_ss_feed_failed');
+delete_transient('f12sec_ss_unchecked');
 delete_option('f12sec_alert_prompt');
 delete_option('f12sec_real_ip_proxy');
 

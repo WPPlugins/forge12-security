@@ -35,6 +35,12 @@ final class ReportData
         'bot_blocked', 'honeypot_triggered', 'upload_blocked', 'country_blocked',
     ];
 
+    /**
+     * Failures of the plugin's own machinery, logged by the add-on as warnings
+     * that are no finding: the country database, Slack/Telegram, webhooks.
+     */
+    public const OPERATIONAL = ['geoip_error', 'notification_error', 'webhook_disabled', 'webhook_throttled'];
+
     /** Rows read at most; a week of a very busy site is summed from the newest of them. */
     public const CAP = 20000;
 
@@ -268,8 +274,10 @@ final class ReportData
 
             $stored = $details[LogText::KEY] ?? null;
 
-            if (is_array($stored) && isset($stored['a'][0]) && is_scalar($stored['a'][0])) {
-                $name = (string) $stored['a'][0];
+            if (is_array($stored)) {
+                // No argument means the name was not kept (no such account);
+                // the translated description must not be mined for one.
+                $name = isset($stored['a'][0]) && is_scalar($stored['a'][0]) ? (string) $stored['a'][0] : '';
             } elseif (1 === preg_match('/:\s*(.+)$/u', (string) $row['description'], $m)) {
                 $name = trim($m[1]);
             }
@@ -338,6 +346,77 @@ final class ReportData
         }
 
         return ['rows' => $out, 'more' => max(0, count($seen) - $limit)];
+    }
+
+    /**
+     * Failures of the plugin's own machinery since a moment, counted per kind.
+     *
+     * Logged as warnings that are no finding, so no alert mail takes them; the
+     * weekly report is where they are named. Folded runs count in full.
+     *
+     * @param string $from_utc 'Y-m-d H:i:s' in UTC.
+     * @return array<int, array{type: string, label: string, count: int, last: string}> Most frequent first.
+     */
+    public static function operational_problems(string $from_utc): array
+    {
+        global $wpdb;
+
+        $table = (new Model_SecurityLog(Forge12_Security::getInstance()))->get_table_name();
+        $marks = implode(', ', array_fill(0, count(self::OPERATIONAL), '%s'));
+
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQL.NotPrepared -- Aggregate over the plugin's own log; the table name is built from the prefix and the placeholders are generated above.
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT event_type, details, created_at FROM {$table}
+                 WHERE created_at >= %s AND event_type IN ({$marks})
+                 ORDER BY id DESC LIMIT %d",
+                array_merge([$from_utc], self::OPERATIONAL, [self::CAP])
+            ),
+            ARRAY_A
+        );
+        // phpcs:enable
+
+        $out = [];
+
+        foreach ((array) $rows as $row) {
+            $type    = (string) $row['event_type'];
+            $details = json_decode((string) ($row['details'] ?? ''), true);
+            $weight  = is_array($details) ? max(1, (int) ($details['occurrences'] ?? 1)) : 1;
+
+            if (!isset($out[$type])) {
+                $out[$type] = ['type' => $type, 'label' => self::problem_label($type), 'count' => 0, 'last' => ''];
+            }
+
+            $out[$type]['count'] += $weight;
+
+            if ((string) $row['created_at'] > $out[$type]['last']) {
+                $out[$type]['last'] = (string) $row['created_at'];
+            }
+        }
+
+        $out = array_values($out);
+
+        usort($out, static fn (array $a, array $b): int => [$b['count'], $a['type']] <=> [$a['count'], $b['type']]);
+
+        return $out;
+    }
+
+    /**
+     * A short, translated name for a failure of the plugin's own machinery.
+     *
+     * @param string $type Event type.
+     * @return string
+     */
+    public static function problem_label(string $type): string
+    {
+        $labels = [
+            'geoip_error'        => __('Country database update failed', 'forge12-security'),
+            'notification_error' => __('Slack or Telegram message not delivered', 'forge12-security'),
+            'webhook_disabled'   => __('Webhook paused after failed deliveries', 'forge12-security'),
+            'webhook_throttled'  => __('Webhook hourly limit reached, deliveries held back', 'forge12-security'),
+        ];
+
+        return $labels[$type] ?? __('Operational problem', 'forge12-security');
     }
 
     /**

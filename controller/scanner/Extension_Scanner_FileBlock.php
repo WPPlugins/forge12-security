@@ -204,6 +204,42 @@ class Extension_Scanner_FileBlock extends BaseControllerComponent
     }
 
     /**
+     * What the block list says about one file right now.
+     *
+     * For a report that has to say what was done about a finding when the
+     * same scan did not block the file itself, because it was listed before.
+     * The check compares paths, not contents, so a file changed after it was
+     * listed is still refused; the entry then holds the hash of the old
+     * content, and that is worth saying.
+     *
+     * @param string $relative ABSPATH-relative path.
+     * @param array  $settings The plugin settings.
+     * @return string '' not listed, 'blocked' listed and refused, 'changed'
+     *                listed for older content and refused, 'off' listed but
+     *                blocking is switched off.
+     * @since  3.11.7
+     */
+    public static function state_of(string $relative, array $settings): string
+    {
+        $relative = self::normalise($relative);
+        $stored   = get_option(self::OPTION_BLOCKS, []);
+
+        if ('' === $relative || !is_array($stored) || !isset($stored[$relative]) || !is_array($stored[$relative])) {
+            return '';
+        }
+
+        if (array_key_exists('file_block_enabled', $settings) && empty($settings['file_block_enabled'])) {
+            return 'off';
+        }
+
+        $hash     = (string) ($stored[$relative]['hash'] ?? '');
+        $absolute = PathMap::to_absolute($relative);
+        $current  = is_file($absolute) ? (string) md5_file($absolute) : '';
+
+        return '' !== $hash && '' !== $current && $hash !== $current ? 'changed' : 'blocked';
+    }
+
+    /**
      * @return array<string, string>
      * @since  3.9.0
      */

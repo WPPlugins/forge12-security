@@ -74,6 +74,11 @@ const AUDIT_EVENT_TYPES = [
     'silentshield_pepper_fetched', 'silentshield_service_paused', 'silentshield_exchange',
 ];
 
+// Readable names for the event filter; a type without one shows its raw name.
+const eventTypeLabel = (type) => ({
+    silentshield_unchecked: __('SilentShield: login not checked', 'forge12-security'),
+}[type] || type);
+
 const Logs = () => {
     const { get, post } = useApi();
     const { settings, saveSettings } = useSettings();
@@ -339,7 +344,7 @@ const Logs = () => {
                         <select value={secFilters.event_type === 'login_success,login_failed,login_locked' ? '' : secFilters.event_type}
                             onChange={(e) => { setSecFilters({ ...secFilters, event_type: e.target.value }); setSecPage(1); }}>
                             <option value="">{__('All Events', 'forge12-security')}</option>
-                            {EVENT_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
+                            {EVENT_TYPES.map((t) => <option key={t} value={t}>{eventTypeLabel(t)}</option>)}
                         </select>
                     </div>
                     <DataTable columns={secColumns} data={secLogs.items || []} total={secLogs.total || 0} page={secPage} perPage={20} onPageChange={setSecPage} loading={secLoading || secTableLoading} emptyMessage={__('No log entries found.', 'forge12-security')} />

@@ -49,6 +49,7 @@ final class SilentShield_Status
         'silentshield_feed_updated',
         'silentshield_pepper_fetched',
         'silentshield_service_paused',
+        'silentshield_unchecked',
         'silentshield_exchange',
     ];
 
@@ -81,6 +82,43 @@ final class SilentShield_Status
             'reports'    => self::reports(),
             'activity'   => self::activity(),
             'traffic'    => self::traffic(),
+            'unchecked'  => self::unchecked(),
+        ];
+    }
+
+    /**
+     * The latest warning that logins were let through without the behaviour check.
+     *
+     * Only the last 24 hours count; older warnings are in the log, not on the page.
+     * The reason is the code the login check wrote (quota|paused|key|rate|service|unreadable).
+     *
+     * @return array{time: int, reason: string}|null
+     * @since  3.11.7
+     */
+    private static function unchecked(): ?array
+    {
+        global $wpdb;
+
+        $table = (new Model_SecurityLog(Forge12_Security::getInstance()))->get_table_name();
+        $since = gmdate('Y-m-d H:i:s', time() - DAY_IN_SECONDS);
+
+        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $table is the plugin's own table.
+        $row = $wpdb->get_row($wpdb->prepare(
+            "SELECT details, created_at FROM $table WHERE event_type = %s AND created_at >= %s ORDER BY id DESC LIMIT 1",
+            'silentshield_unchecked',
+            $since
+        ), ARRAY_A);
+
+        if (!is_array($row)) {
+            return null;
+        }
+
+        $details = json_decode((string) $row['details'], true);
+        $details = is_array($details) ? $details : [];
+
+        return [
+            'time'   => (int) strtotime($row['created_at'] . ' UTC'),
+            'reason' => sanitize_key((string) ($details['reason'] ?? '')),
         ];
     }
 

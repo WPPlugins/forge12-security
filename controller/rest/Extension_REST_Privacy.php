@@ -105,6 +105,20 @@ class Extension_REST_Privacy extends BaseControllerComponent
     }
 
     /**
+     * Whether Forge12 Security Pro is loaded, which adds its own transfers.
+     *
+     * A method of its own so a test can answer it without defining the Pro
+     * constant, which would stay defined for every later test.
+     *
+     * @return bool True when the Pro plugin is active.
+     * @since  3.11.7
+     */
+    protected function pro_active(): bool
+    {
+        return defined('F12_SECURITY_PRO_VERSION');
+    }
+
+    /**
      * Whether a module is switched on.
      *
      * @param string $module The module key without its prefix.
@@ -201,7 +215,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                         ? __('Network part of the address (for example 203.0.113.0/24), beside refused requests and failed sign-ins', 'forge12-security')
                         : null,
                     __('WordPress user ID, where the event involved a logged-in user', 'forge12-security'),
-                    __('At a sign-in lockout: the user name that was tried and whether such an account exists. The alert mail to the addresses entered under Notifications names both, and the address only as its network part, where that is stored.', 'forge12-security'),
+                    __('At a failed sign-in and at a sign-in lockout: the user name that was tried, or the e-mail address, only where it belongs to an account on this site; otherwise only that the name is unknown. The alert mail to the addresses entered under Notifications names the same, and the address only as its network part, where that is stored.', 'forge12-security'),
                     __('Event type, severity and a description of what happened', 'forge12-security'),
                     __('Date and time', 'forge12-security'),
                 ])),
@@ -655,7 +669,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
     private function transfers(): array
     {
         $s = $this->settings();
-        $pro = defined('F12_SECURITY_PRO_VERSION');
+        $pro = $this->pro_active();
 
         // Read from the extension that makes the calls, so this cannot describe
         // one endpoint while the site talks to another.
@@ -685,9 +699,11 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 // script from running in somebody's browser, and a page whose
                 // whole purpose is an accurate disclosure must not imply that
                 // it did.
-                'data'          => $silentshield_eu
+                'data'          => ($silentshield_eu
                     ? __('Loaded into the browser of whoever opens the login screen, so the service receives their IP address directly. This is still a third-party script and still a disclosure you have to declare — what changed in 3.3.44 is who receives it: Forge12 Interactive GmbH, served from Germany with no content delivery network in front of it, rather than Google in the United States. It runs on the login, registration and password reset forms only, never on the pages your visitors read, so in practice it concerns you and anyone who goes looking for your login page.', 'forge12-security')
-                    : __('Loaded into the browser of whoever opens the login screen, so the service receives their IP address directly. This installation is pointed at the non-European endpoint, which sits behind Cloudflare — that means Cloudflare terminates the connection and sees those addresses too, and your privacy policy has to account for it. The European endpoint (api-eu.silentshield.io) is served directly from Germany without a content delivery network; unless you have a reason to be on this one, that is the one to use.', 'forge12-security'),
+                    : __('Loaded into the browser of whoever opens the login screen, so the service receives their IP address directly. This installation is pointed at the non-European endpoint, which sits behind Cloudflare — that means Cloudflare terminates the connection and sees those addresses too, and your privacy policy has to account for it. The European endpoint (api-eu.silentshield.io) is served directly from Germany without a content delivery network; unless you have a reason to be on this one, that is the one to use.', 'forge12-security'))
+                    // What the check itself sends, from the server: POST /v1/verify.
+                    . ' ' . __('When one of these forms is submitted, your server asks the service for its verdict. That request carries the one-time token from the form and the path of your sign-in page (for example /wp-login.php), so the service can show which form was checked; no query string, no host name and nothing the visitor typed.', 'forge12-security'),
             ],
             [
                 'id'            => 'silentshield_signals',
@@ -779,11 +795,14 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'id'            => 'telegram',
                 'label'         => __('Telegram alerts (Pro)', 'forge12-security'),
                 'host'          => 'api.telegram.org',
-                'active'        => !empty($s['notifications_telegram_enabled']),
+                // The keys Pro saves and sends by: switched on, with a bot and a chat.
+                'active'        => !empty($s['notification_telegram_enabled'])
+                    && !empty($s['notification_telegram_bot_token'])
+                    && !empty($s['notification_telegram_chat_id']),
                 'personal_data' => true,
                 'browser_side'  => false,
                 'third_country' => true,
-                'data'          => __('Only where you have configured it. The alert text goes to Telegram and can name the address an attack came from.', 'forge12-security'),
+                'data'          => __('Only where you have configured it. Your server sends the alerts to the Telegram Bot API, a service of Telegram, which delivers them to the chat you entered. They can name the kind of event, file paths of findings, counts, what was done and what to do, and links into this admin area. They contain no visitor address, no user name and no description of a visitor, with two exceptions: the alert about an increased attack rate lists up to five of the addresses turned away most often, or their network part, with their country; the alert about a new application password names the administrator account and the name given to the password.', 'forge12-security'),
             ];
             $transfers[] = [
                 'id'            => 'monitoring',
@@ -803,7 +822,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 'personal_data' => true,
                 'browser_side'  => false,
                 'third_country' => true,
-                'data'          => __('Only where you have configured it. The alert text goes to Slack and can name the address an attack came from.', 'forge12-security'),
+                'data'          => __('Only where you have configured it. Your server sends the alerts to the Slack workspace you entered, a service of Slack Technologies. They can name the kind of event, file paths of findings, counts, what was done and what to do, and links into this admin area. They contain no visitor address, no user name and no description of a visitor, with two exceptions: the alert about an increased attack rate lists up to five of the addresses turned away most often, or their network part, with their country; the alert about a new application password names the administrator account and the name given to the password.', 'forge12-security'),
             ];
             $transfers[] = [
                 'id'            => 'webhooks',
@@ -956,7 +975,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                     . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
                         ? ' Neben abgewiesenen Anfragen und fehlgeschlagenen Anmeldungen wird der Netzabschnitt der Adresse (IPv4 bis zur dritten Stelle, IPv6 die ersten drei Gruppen) gespeichert; er bezeichnet kein einzelnes Gerät.'
                         : '')
-                    . ' Bei einer Anmeldesperre werden der versuchte Benutzername und die Angabe, ob ein solches Konto besteht, gespeichert; die Sicherheitsmeldung per E-Mail an die von uns eingetragenen Empfänger nennt beides, die Adresse höchstens als Netzabschnitt.',
+                    . ' Bei einer fehlgeschlagenen Anmeldung und bei einer Anmeldesperre wird der versuchte Benutzername oder die E-Mail-Adresse nur gespeichert, wenn ein solches Konto auf dieser Website besteht; andernfalls wird nur vermerkt, dass der Name unbekannt ist. Die Sicherheitsmeldung per E-Mail an die von uns eingetragenen Empfänger nennt dasselbe, die Adresse höchstens als Netzabschnitt.',
                 'ip_blocks'    => 'IP-Sperren (IP-Adresse, Grund, Länderkennung): befristete Sperren werden mit Ablauf automatisch gelöscht; manuell gesetzte Sperren bestehen, bis sie aufgehoben werden.',
                 'live_traffic' => sprintf('Zugriffsanzeige (IP-Adresse, aufgerufene Adresse, Browserkennung, Herkunftsseite, ggf. Benutzerkennung, Land): automatische Löschung nach %d Stunden.', $traffic_hours),
                 'rate_limits'  => 'Anfragebegrenzung (IP-Adresse als Hashwert, Zähler): wird mit Ablauf des jeweiligen Zeitfensters verworfen, eine darüber hinausgehende Speicherung findet nicht statt.',
@@ -981,7 +1000,7 @@ class Extension_REST_Privacy extends BaseControllerComponent
                 . (!empty(Forge12_Security::getInstance()->get_settings()['log_network_prefix'])
                     ? ' Beside refused requests and failed sign-ins the network part of the address (IPv4 up to the third number, IPv6 the first three groups) is stored; it does not identify a single device.'
                     : '')
-                . ' At a sign-in lockout the user name that was tried and whether such an account exists are stored; the security alert sent by e-mail to the recipients we entered names both, and the address at most as its network part.',
+                . ' At a failed sign-in and at a sign-in lockout the user name that was tried, or the e-mail address, is stored only where such an account exists on this site; otherwise only the fact that the name is unknown is recorded. The security alert sent by e-mail to the recipients we entered names the same, and the address at most as its network part.',
             'ip_blocks'    => 'IP blocks (IP address, reason, country code): a temporary block is deleted when it expires; a block placed by hand stays until it is lifted.',
             'live_traffic' => sprintf('Request view (IP address, requested URL, browser identification, referring page, user ID where applicable, country): deleted automatically after %d hours.', $traffic_hours),
             'rate_limits'  => 'Rate limiting (IP address as a hash, counter): discarded once the time window has passed; nothing is retained beyond it.',
@@ -1041,35 +1060,41 @@ class Extension_REST_Privacy extends BaseControllerComponent
     {
         $lines = $this->filtered_lines('transfers', $lang);
 
+        // What Pro puts in a Slack or Telegram message, the same for both. The
+        // batch carries kinds, paths, counts and links; the attack alert and
+        // the application password alert are the two that name more.
+        $chat_de = ' Die Meldungen werden von unserem Server übermittelt. Sie können die Art des Ereignisses, Dateipfade von Befunden, Anzahlen, Hinweise auf ergriffene und empfohlene Maßnahmen sowie Links in den Verwaltungsbereich dieser Website enthalten. IP-Adressen von Besuchern, Benutzernamen und Beschreibungen von Besuchern enthalten sie nicht, mit zwei Ausnahmen: Die Meldung über eine erhöhte Angriffsrate nennt bis zu fünf der am häufigsten abgewiesenen IP-Adressen oder deren Netzabschnitt samt Land; die Meldung über ein neues Anwendungspasswort nennt das betroffene Administratorkonto und den Namen des Passworts. Die Übermittlung kann in ein Land außerhalb der EU erfolgen.';
+        $chat_en = ' The alerts are sent by our server. They can contain the kind of event, file paths of findings, counts, notes on what was done and what to do, and links into the administration area of this website. They contain no visitor IP addresses, no user names and no descriptions of visitors, with two exceptions: the alert about an increased attack rate names up to five of the IP addresses turned away most often, or their network part, with their country; the alert about a new application password names the administrator account concerned and the name of the password. The transfer can be to a country outside the EU.';
+
         if ('de' === $lang) {
             return array_merge($lines, [
-                'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, Serverstandort Deutschland): Der Anmeldebereich ist durch eine Verhaltensprüfung geschützt. Dabei wird ein Skript des Anbieters im Browser geladen und die IP-Adresse an den Anbieter übermittelt. Die Prüfung erfolgt ausschließlich auf den Formularen für Anmeldung, Registrierung und Passwort-Zurücksetzung.',
+                'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, Serverstandort Deutschland): Der Anmeldebereich ist durch eine Verhaltensprüfung geschützt. Dabei wird ein Skript des Anbieters im Browser geladen und die IP-Adresse an den Anbieter übermittelt. Die Prüfung erfolgt ausschließlich auf den Formularen für Anmeldung, Registrierung und Passwort-Zurücksetzung. Für das Ergebnis übermittelt unser Server dem Anbieter das Prüfzeichen des Formulars und den Pfad der Anmeldeseite, ohne Eingaben des Besuchers.',
                 'silentshield_signals' => 'SilentShield, Meldung auffälliger Zugriffe und Abruf einer Reputationsliste (Forge12 Interactive GmbH, Serverstandort Deutschland): Unser Server meldet eine Anfrage, wenn die Firewall sie blockiert hat, die Anfragebegrenzung sie gebremst hat, ein Honeypot sie erfasst hat oder ihre Angabe, ein bekannter Crawler zu sein, die Überprüfung nicht bestanden hat. Diese Signale können falsch sein; auch ein rechtmäßiger Besucher kann dadurch gemeldet werden. Übermittelt werden ein Hashwert aus Netzabschnitt der IP-Adresse und Browserkennung, ein Grundcode und die auf die Stunde gerundete Zeit, bei Crawlern, die ihre Herkunft bestätigt haben, deren Name; keine IP-Adresse im Klartext und keine Browserkennung im Klartext. Der Schlüssel (Pepper) wird vom Anbieter je Konto vergeben und wechselt, die Hashwerte lassen sich daher nicht zwischen Konten vergleichen; der Anbieter kennt den Schlüssel und kann den Hashwert für jede Adresse und Browserkennung, die er prüfen will, selbst berechnen. Der Hashwert ist für den Anbieter daher pseudonym, nicht anonym, und kann ein personenbezogenes Datum sein. Zweck: Abwehr von Bots auf dieser Website; Rechtsgrundlage: unser berechtigtes Interesse an Sicherheit (Art. 6 Abs. 1 lit. f DSGVO). Ein getrennter Schalter übermittelt zwei grobe Merkmale von Anmeldungen, die der Dienst als menschlich beurteilt hat, ohne jede Kennung: die Browserfamilie (chrome, firefox, safari, edge, opera oder other) und die Hauptsprache des Browsers (zum Beispiel de); weder die Adresse noch die Browserkennung noch ein Hashwert werden mitgesendet. Die Übermittlung erfolgt vom Server, nicht aus dem Browser des Besuchers. Die zurückgelieferte Liste wird auf unserem Server abgeglichen; für den Abruf werden keine Besucherdaten übermittelt.',
                 'hibp'          => 'Have I Been Pwned (Passwortprüfung): übermittelt werden ausschließlich die ersten fünf Zeichen eines Hashwerts des Passworts; ein Rückschluss auf das Passwort oder die Person ist ausgeschlossen.',
                 'bot_ranges'    => 'Abruf der Adresslisten von Crawler-Betreibern (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, UptimeRobot, Jetpack): einmal pro Woche vom Server, damit ein echter Crawler von einem Nachahmer unterschieden werden kann; übermittelt wird nur die Browserkennung des Plugins, keine Besucherdaten.',
                 'vulnerability' => 'Abfrage einer Schwachstellendatenbank: übermittelt werden ausschließlich Namen und Versionsnummern der installierten Erweiterungen, keine Besucherdaten.',
                 'licence'       => 'Lizenz- und Aktualisierungsprüfung beim Hersteller: übermittelt werden die Adresse dieser Website und ggf. der Lizenzschlüssel, keine Besucherdaten.',
                 'geoip'         => 'GeoIP-Datenbank: die Datenbank wird auf unseren Server geladen, die Zuordnung erfolgt lokal; es werden keine Besucherdaten übermittelt.',
-                'telegram'      => 'Telegram (Benachrichtigungen): der Meldungstext wird an Telegram übermittelt und kann die IP-Adresse eines Angreifers enthalten.',
+                'telegram'      => 'Telegram (Benachrichtigungen; Empfänger ist Telegram als Anbieter des Dienstes Telegram, der die Meldungen an den von uns eingetragenen Chat zustellt):' . $chat_de,
                 'monitoring'    => 'Externes Monitoring: übermittelt werden die Adresse dieser Website, die Administrator-E-Mail-Adresse sowie Statusmeldungen; IP-Hashwerte werden vor der Übermittlung gekürzt.',
                 'rdap'          => 'Abfrage von Adressinhabern (RDAP): nur auf ausdrückliche Veranlassung eines Administrators; dabei wird die abgefragte IP-Adresse an das Register übermittelt.',
-                'slack'         => 'Slack (Benachrichtigungen): der Meldungstext wird an Slack übermittelt und kann die IP-Adresse eines Angreifers enthalten.',
+                'slack'         => 'Slack (Benachrichtigungen; Empfänger ist Slack Technologies als Anbieter des Dienstes Slack, in dem von uns eingetragenen Arbeitsbereich):' . $chat_de,
                 'webhooks'      => 'Webhook-Abos: Sicherheitsereignisse werden an die von uns eingetragenen Adressen übermittelt und können IP-Adressen, betroffene Benutzerkonten und aufgerufene Adressen enthalten.',
             ]);
         }
 
         return array_merge($lines, [
-            'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, servers in Germany): the login area is protected by a behaviour check. A script from the provider is loaded in the browser and the IP address is transmitted to them. The check runs on the login, registration and password reset forms only.',
+            'silentshield'  => 'SilentShield (Forge12 Interactive GmbH, servers in Germany): the login area is protected by a behaviour check. A script from the provider is loaded in the browser and the IP address is transmitted to them. The check runs on the login, registration and password reset forms only. To obtain the result, our server sends the provider the check token of the form and the path of the login page, without anything the visitor entered.',
             'silentshield_signals' => 'SilentShield, reporting of suspicious requests and retrieval of a reputation list (Forge12 Interactive GmbH, servers in Germany): our server reports a request when the firewall blocked it, the rate limiter throttled it, a honeypot caught it, or its claim to be a known crawler failed verification. These signals can be wrong, so a legitimate visitor can be reported as well. Sent are a keyed hash of the IP address prefix and the User-Agent, a reason code and the time rounded to the hour, and for crawlers that proved who they are, their name; no IP address in clear text and no User-Agent in clear text. The key (pepper) is issued per account by the provider and rotates, so the hashes cannot be compared between accounts; the provider knows the key and can recompute the hash for any address and User-Agent it wants to test, so the hash is pseudonymous to the provider, not anonymous, and can still be personal data. Purpose: bot defence for this website; legal basis: our legitimate interest in security (Art. 6(1)(f) GDPR). A separate switch sends two coarse features of logins the service judged to be human, without any identifier: the browser family (chrome, firefox, safari, edge, opera or other) and the main language of the browser (for example de); neither the address, the User-Agent nor a hash is sent with them. The transfer is made by the server, not from the visitor\'s browser. The list that comes back is matched on our server; no visitor data is sent for the retrieval.',
             'hibp'          => 'Have I Been Pwned (password check): only the first five characters of a hash of the password are sent; neither the password nor the person can be derived from it.',
             'bot_ranges'    => 'Retrieval of the address lists published by crawler operators (Google, Microsoft, OpenAI, Anthropic, Perplexity, DuckDuckGo, Apple, UptimeRobot, Jetpack): once a week from the server, so a real crawler can be told from an impostor; only the plugin\'s user agent is sent, no visitor data.',
             'vulnerability' => 'Vulnerability database lookup: only the names and version numbers of installed extensions are sent, no visitor data.',
             'licence'       => 'Licence and update check with the vendor: the address of this website and, where applicable, the licence key; no visitor data.',
             'geoip'         => 'GeoIP database: the database is downloaded to our server and lookups happen locally; no visitor data is transmitted.',
-            'telegram'      => 'Telegram (notifications): the alert text is sent to Telegram and can contain an attacker\'s IP address.',
+            'telegram'      => 'Telegram (notifications; the recipient is Telegram, as the provider of the Telegram service, which delivers the alerts to the chat we entered):' . $chat_en,
             'monitoring'    => 'External monitoring: the address of this website, the administrator email address and status reports are transmitted; IP hashes are shortened beforehand.',
             'rdap'          => 'Address ownership lookup (RDAP): only when an administrator asks for it; the address being looked up is sent to the registry.',
-            'slack'         => 'Slack (notifications): the alert text is sent to Slack and can contain an attacker\'s IP address.',
+            'slack'         => 'Slack (notifications; the recipient is Slack Technologies, as the provider of the Slack service, in the workspace we entered):' . $chat_en,
             'webhooks'      => 'Webhook subscriptions: security events are delivered to the addresses we subscribed and can contain IP addresses, the accounts concerned and the pages requested.',
         ]);
     }

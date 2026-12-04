@@ -75,8 +75,14 @@ class Extension_Auth_Honeypot extends BaseControllerComponent
 
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         if (isset($_POST[$field_name]) && sanitize_text_field(wp_unslash($_POST[$field_name])) !== '') {
-            /* translators: %s: username */
-            do_action('forge12_security/log', 'bot_blocked', sprintf(__('Login honeypot triggered for user: %s', 'forge12-security'), $username), 'warning');
+            // A name that is no account may be a password typed into the
+            // wrong field: the attempt is recorded, the name is not.
+            if (Extension_Auth_LoginProtection::is_account_name($username)) {
+                /* translators: %s: username */
+                do_action('forge12_security/log', 'bot_blocked', sprintf(__('Login honeypot triggered for user: %s', 'forge12-security'), $username), 'warning');
+            } else {
+                do_action('forge12_security/log', 'bot_blocked', __('Login honeypot triggered for an unknown username', 'forge12-security'), 'warning');
+            }
 
             return new \WP_Error(
                 'f12sec_honeypot',

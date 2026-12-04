@@ -24,6 +24,7 @@ require_once __DIR__ . '/Extension_Hardening_StrongPasswords.php';
 require_once __DIR__ . '/Extension_Hardening_SilentShield.php';
 require_once __DIR__ . '/Extension_Hardening_SilentShieldSignals.php';
 require_once __DIR__ . '/Extension_Hardening_SilentShieldFeed.php';
+require_once __DIR__ . '/Extension_Hardening_SilentShieldSibling.php';
 require_once __DIR__ . '/Extension_Hardening_HIBP.php';
 require_once __DIR__ . '/Extension_Hardening_LoginURL.php';
 
@@ -58,6 +59,7 @@ class ControllerHardening extends BaseController
         $this->extensions['silentshield'] = new Extension_Hardening_SilentShield($this);
         $this->extensions['silentshield_signals'] = new Extension_Hardening_SilentShieldSignals($this);
         $this->extensions['silentshield_feed'] = new Extension_Hardening_SilentShieldFeed($this);
+        $this->extensions['silentshield_sibling'] = new Extension_Hardening_SilentShieldSibling($this);
         $this->extensions['hibp'] = new Extension_Hardening_HIBP($this);
         $this->extensions['login_url'] = new Extension_Hardening_LoginURL($this);
 

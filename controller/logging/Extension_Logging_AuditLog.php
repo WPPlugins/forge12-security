@@ -200,6 +200,19 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
             return;
         }
 
+        // A name that is no account may be a password typed into the wrong
+        // field: the attempt is recorded, the name is not.
+        $known = class_exists(Extension_Auth_LoginProtection::class)
+            && Extension_Auth_LoginProtection::is_account_name($username);
+
+        if (!$known) {
+            do_action('forge12_security/log', 'audit_login_failed', __('Failed login attempt for an unknown username', 'forge12-security'), 'warning', [
+                'account_exists' => false,
+            ]);
+
+            return;
+        }
+
         do_action('forge12_security/log', 'audit_login_failed', sprintf(
             /* translators: %s: username */
             __('Failed login attempt for username "%s".', 'forge12-security'),
@@ -894,7 +907,17 @@ class Extension_Logging_AuditLog extends BaseControllerComponent
             return;
         }
 
-        $username = $cookie_elements['username'] ?? __('Unknown', 'forge12-security');
+        $username = (string) ($cookie_elements['username'] ?? '');
+
+        // WordPress fires this for a cookie whose name belongs to no account.
+        // That name came from the client and is not kept.
+        if (!Extension_Auth_LoginProtection::is_account_name($username)) {
+            do_action('forge12_security/log', 'audit_bad_cookie', __('Bad authentication cookie for an unknown username', 'forge12-security'), 'warning', [
+                'account_exists' => false,
+            ]);
+
+            return;
+        }
 
         do_action('forge12_security/log', 'audit_bad_cookie', sprintf(
             /* translators: %s: username from cookie */

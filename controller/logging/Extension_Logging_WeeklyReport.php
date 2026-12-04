@@ -321,6 +321,9 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
             'logins'    => $logins,
             'files'     => $files,
             'updates'   => $this->updates_needed(),
+            // Failures of the plugin's own machinery. No alert mail takes them,
+            // so this is the one place they are named.
+            'problems'  => ReportData::operational_problems($since),
             // A report that reads "nothing happened" while the scheduler is dead
             // is the worst thing this mail can say: nothing happened because
             // nothing ran. It goes above the figures, not below them.
@@ -395,6 +398,7 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
             'logins'    => ['rows' => [], 'total' => 0],
             'files'     => ['rows' => [], 'more' => 0],
             'updates'   => [],
+            'problems'  => [],
             'cron'      => [],
         ];
 
@@ -560,6 +564,24 @@ class Extension_Logging_WeeklyReport extends BaseControllerComponent
 
             $body .= MailLayout::heading(__('Updates waiting', 'forge12-security'))
                 . MailLayout::table([__('Kind', 'forge12-security'), __('Name', 'forge12-security'), __('New version', 'forge12-security')], $rows);
+        }
+
+        if ([] !== $data['problems']) {
+            $body .= MailLayout::heading(__('Operational problems', 'forge12-security'));
+
+            foreach ($data['problems'] as $p) {
+                $count = (int) $p['count'];
+
+                $body .= MailLayout::paragraph(sprintf(
+                    /* translators: 1: what failed, 2: how many times, 3: date and time of the most recent one */
+                    _n('%1$s: %2$d time, most recent on %3$s', '%1$s: %2$d times, most recent on %3$s', $count, 'forge12-security'),
+                    (string) $p['label'],
+                    $count,
+                    ReportData::local_time((string) $p['last'])
+                ));
+            }
+
+            $body .= MailLayout::paragraph(__('Details are in the security log.', 'forge12-security'), true);
         }
 
         /**

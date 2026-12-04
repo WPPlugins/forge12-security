@@ -584,6 +584,19 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
      */
     private function account_exists(string $username): bool
     {
+        return self::is_account_name($username);
+    }
+
+    /**
+     * Whether a submitted sign-in name is the login name or e-mail address of
+     * an account on this site. Only then may the name be written to a log.
+     *
+     * @param string $username The submitted user name or email address.
+     * @return bool
+     * @since  3.11.7
+     */
+    public static function is_account_name(string $username): bool
+    {
         if ('' === trim($username)) {
             return false;
         }
@@ -624,8 +637,15 @@ class Extension_Auth_LoginProtection extends BaseControllerComponent
             ? $total
             : AtomicTransient::increment($this->account_key($ip_hash, $username), $window);
 
-        /* translators: %s: username */
-        do_action('forge12_security/log', 'login_failed', sprintf(__('Failed login attempt for user: %s', 'forge12-security'), $username), 'warning', [LogText::KEY => LogText::of('Failed login attempt for user: %s', [$username])]);
+        // A name that is no account may well be a password typed into the
+        // wrong field, so it is not written down; the attempt itself is.
+        // An e-mail address that belongs to an account counts as that account.
+        if ($this->account_exists($username)) {
+            /* translators: %s: username */
+            do_action('forge12_security/log', 'login_failed', sprintf(__('Failed login attempt for user: %s', 'forge12-security'), $username), 'warning', [LogText::KEY => LogText::of('Failed login attempt for user: %s', [$username])]);
+        } else {
+            do_action('forge12_security/log', 'login_failed', __('Failed login attempt for an unknown username', 'forge12-security'), 'warning', [LogText::KEY => LogText::of('Failed login attempt for an unknown username')]);
+        }
 
         // Counted and logged either way — an operator still wants to see the
         // attempts — but an address of their own is not locked out over them.

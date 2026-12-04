@@ -374,16 +374,25 @@ final class AlertMail
         } elseif (!empty($report['period'])) {
             [$first, $last] = $report['period'];
 
+            // Same as the scan times above: German adds "Uhr" only after a 24-hour time (F12S-116).
+            $twelve = AlertReport::twelve_hour_clock();
+
             $parts[] = $last - $first < MINUTE_IN_SECONDS
                 ? sprintf(
-                    /* translators: 1: date and time, 2: time zone */
-                    __('at %1$s (%2$s)', 'forge12-security'),
+                    $twelve
+                        /* translators: 1: date and time with am/pm, 2: time zone. Do not add a word for "o'clock" after the time. */
+                        ? _x('at %1$s (%2$s)', 'time with am/pm', 'forge12-security')
+                        /* translators: 1: date and time, 2: time zone. German adds "Uhr" after the time, as in the lockout line. */
+                        : __('at %1$s (%2$s)', 'forge12-security'),
                     AlertReport::when((int) $first),
                     $zone
                 )
                 : sprintf(
-                    /* translators: 1: date and time of the first event, 2: date and time of the last, 3: time zone */
-                    __('between %1$s and %2$s (%3$s)', 'forge12-security'),
+                    $twelve
+                        /* translators: 1: date and time of the first event with am/pm, 2: same for the last, 3: time zone. Do not add a word for "o'clock" after the time. */
+                        ? _x('between %1$s and %2$s (%3$s)', 'time with am/pm', 'forge12-security')
+                        /* translators: 1: date and time of the first event, 2: date and time of the last, 3: time zone. German adds "Uhr" after the last time. */
+                        : __('between %1$s and %2$s (%3$s)', 'forge12-security'),
                     AlertReport::when((int) $first),
                     AlertReport::when((int) $last),
                     $zone
